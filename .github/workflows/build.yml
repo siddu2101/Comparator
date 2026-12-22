@@ -85,8 +85,8 @@ jobs:
                   applicationId = "com.pricepulse.app"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 3
-                  versionName = "2.1.0"
+                  versionCode = 4
+                  versionName = "3.0.0"
               }
 
               buildTypes {
@@ -129,6 +129,7 @@ jobs:
               implementation("androidx.compose.material3:material3")
               implementation("androidx.compose.material:material-icons-extended")
               implementation("io.coil-kt:coil-compose:2.6.0")
+              implementation("com.squareup.okhttp3:okhttp:4.12.0")
           }
           """)
 
@@ -247,19 +248,62 @@ jobs:
               val mrpDisplay: String = "",
               val quantity: String = "",
               val imageUrl: String = "",
-              val productUrl: String = ""
+              val productUrl: String = "",
+              val fromGoogle: Boolean = false
           ) {
               val discountPercent: Int
                   get() = if (mrp > price && mrp > 0.0) {
                       (((mrp - price) / mrp) * 100.0).roundToInt().coerceIn(1, 95)
                   } else 0
 
+              /**
+               * Smart relevance scoring:
+               * - Rewards matching all query tokens (word-boundary preferred).
+               * - Heavily penalizes unrequested accessories (covers, cases, tempered glass, chargers)
+               *   so a ₹199 phone case never beats a ₹84,999 phone.
+               */
               fun relevanceScore(query: String): Int {
-                  val tokens = query.lowercase().split(Regex("\\\\s+")).filter { it.length >= 2 }
-                  if (tokens.isEmpty()) return 1
-                  val haystack = (title + " " + quantity).lowercase()
-                  return tokens.count { haystack.contains(it) }
+                  val qLower = query.lowercase().trim()
+                  val tokens = qLower.split(Regex("\\\\s+")).filter { it.length >= 2 }
+                  if (tokens.isEmpty()) return 10
+
+                  val hay = (title + " " + quantity).lowercase()
+                  var matched = 0
+                  var exactWordBonus = 0
+                  for (tok in tokens) {
+                      if (hay.contains(tok)) {
+                          matched++
+                          if (Regex("\\\\b" + Regex.escape(tok) + "\\\\b").containsMatchIn(hay)) {
+                              exactWordBonus += 2
+                          }
+                      }
+                  }
+
+                  val ratio = matched.toDouble() / tokens.size.toDouble()
+                  var score = (ratio * 100).roundToInt() + exactWordBonus
+
+                  // Demote accessories if user didn't ask for them
+                  val accessoryWords = listOf(
+                      "back cover", "mobile cover", "phone cover", "flip cover", "silicone cover",
+                      "back case", "phone case", "bumper case", "protective case", "transparent case",
+                      "tempered glass", "screen guard", "screen protector", "lens protector",
+                      "camera protector", "privacy glass", "hydrogel", "pouch", "skin wrap",
+                      "charging cable", "usb cable", "adapter", "holder", "stand"
+                  )
+                  val userAskedAccessory = accessoryWords.any { w ->
+                      w.split(" ").any { part -> part.length >= 4 && qLower.contains(part) }
+                  } || qLower.contains("case") || qLower.contains("cover") || qLower.contains("glass")
+
+                  if (!userAskedAccessory && accessoryWords.any { hay.contains(it) }) {
+                      score -= 90
+                  }
+
+                  // Bonus if Google Shopping or exact phrase match
+                  if (hay.contains(qLower)) score += 20
+                  return score
               }
+
+              fun isStrongMatch(query: String): Boolean = relevanceScore(query) >= 60
           }
 
           enum class LoadStatus { IDLE, LOADING, DONE, ERROR }
@@ -272,9 +316,15 @@ jobs:
 
           object QuantityParser {
               private val patterns = listOf(
+                  // Pack / combo counts
                   Regex("\\\\b(pack\\\\s+of\\\\s+\\\\d+|combo\\\\s+of\\\\s+\\\\d+|set\\\\s+of\\\\s+\\\\d+|pair\\\\s+of\\\\s+\\\\d+)\\\\b", RegexOption.IGNORE_CASE),
-                  Regex("\\\\b(\\\\d+\\\\s*[x×]\\\\s*\\\\d+(?:\\\\.\\\\d+)?\\\\s*(?:kg|kgs|g|gm|gms|grams|ml|l|ltr|litre|litres|pcs|pc|units|tabs|tablets|caps|capsules))\\\\b", RegexOption.IGNORE_CASE),
-                  Regex("\\\\b(\\\\d+(?:\\\\.\\\\d+)?\\\\s*(?:kg|kgs|gm|gms|grams|gram|g|ml|ltr|litres|litre|l))\\\\b", RegexOption.IGNORE_CASE),
+                  // Multi-pack weights e.g. 2 x 50g
+                  Regex("\\\\b(\\\\d+\\\\s*[x×]\\\\s*\\\\d+(?:\\\\.\\\\d+)?\\\\s*(?:kg|kgs|gm|gms|grams|g|ml|l|ltr|pcs|units|tabs|tablets|caps))\\\\b", RegexOption.IGNORE_CASE),
+                  // Tech storage variants e.g. 256 GB, 512GB, 1 TB
+                  Regex("\\\\b((?:32|64|128|256|512)\\\\s*GB|[12]\\\\s*TB)\\\\b", RegexOption.IGNORE_CASE),
+                  // Weights & volumes (explicitly avoiding 2G/3G/4G/5G/6G network bands!)
+                  Regex("\\\\b((?![23456]\\\\s*g\\\\b)\\\\d+(?:\\\\.\\\\d+)?\\\\s*(?:kg|kgs|gm|gms|grams|gram|g|ml|ltr|litres|litre|l))\\\\b", RegexOption.IGNORE_CASE),
+                  // Unit counts e.g. 30 Eggs, 15 Tablets
                   Regex("\\\\b(\\\\d+\\\\s*(?:eggs|egg|pcs|pieces|piece|pc|packs|pack|units|unit|tablets|tablet|tabs|tab|capsules|capsule|caps|sachets|sachet|strips|strip|pouches|pouch|bottles|bottle|cans|can|bars|bar|slices|slice|rolls|roll|wipes|diapers|pads))\\\\b", RegexOption.IGNORE_CASE)
               )
 
@@ -282,7 +332,9 @@ jobs:
                   for (regex in patterns) {
                       val match = regex.find(text)
                       if (match != null) {
-                          return match.groupValues[1].replace(Regex("\\\\s+"), " ").trim()
+                          val raw = match.groupValues[1].replace(Regex("\\\\s+"), " ").trim()
+                          if (raw.matches(Regex("^[23456]\\s*[gG]$"))) continue
+                          return raw
                       }
                   }
                   return ""
@@ -295,14 +347,51 @@ jobs:
                       url = "https://$url"
                   }
                   if (!url.contains("{q}")) {
-                      url = url.trimEnd('/') + "/search?q={q}"
+                      url = url.trimEnd('/') + "/search?q={q}&type=product"
                   }
                   return url
+              }
+
+              fun matchMerchantStyle(merchantName: String): Pair<String, Long> {
+                  val low = merchantName.lowercase()
+                  return when {
+                      low.contains("amazon") -> "Amazon.in" to 0xFFD97706
+                      low.contains("flipkart") -> "Flipkart" to 0xFF2563EB
+                      low.contains("myntra") -> "Myntra" to 0xFFDB2777
+                      low.contains("nykaa") -> "Nykaa" to 0xFFEC4899
+                      low.contains("croma") -> "Croma" to 0xFF0D9488
+                      low.contains("reliance") -> "Reliance Digital" to 0xFFDC2626
+                      low.contains("vijay sales") -> "Vijay Sales" to 0xFFB91C1C
+                      low.contains("blinkit") -> "Blinkit" to 0xFFD97706
+                      low.contains("zepto") -> "Zepto" to 0xFF6D28D9
+                      low.contains("bigbasket") -> "BigBasket" to 0xFF65A30D
+                      low.contains("jiomart") -> "JioMart" to 0xFF0284C7
+                      low.contains("dmart") -> "DMart Ready" to 0xFF15803D
+                      low.contains("1mg") -> "Tata 1mg" to 0xFFEA580C
+                      low.contains("pharmeasy") -> "PharmEasy" to 0xFF0F766E
+                      low.contains("apollo") -> "Apollo 24|7" to 0xFF0369A1
+                      low.contains("netmeds") -> "Netmeds" to 0xFF0891B2
+                      low.contains("ajio") -> "Ajio" to 0xFF334155
+                      low.contains("meesho") -> "Meesho" to 0xFF9333EA
+                      low.contains("oppo") -> "OPPO Store" to 0xFF15803D
+                      low.contains("deconstruct") -> "Deconstruct" to 0xFF0F172A
+                      else -> merchantName.ifBlank { "Google Shopping" } to 0xFF4285F4
+                  }
               }
           }
 
           object StoreRegistry {
               val builtInStores: List<StoreConfig> = listOf(
+                  // Priority #1: Google Shopping India (finds accurate prices across Flipkart, Amazon, Croma, Brand D2C sites fast)
+                  StoreConfig(
+                      id = "google_shopping",
+                      name = "Google",
+                      categories = setOf(StoreCategory.SHOPPING, StoreCategory.GROCERIES, StoreCategory.PHARMACY),
+                      searchUrlTemplate = "https://www.google.com/search?tbm=shop&q={q}&gl=in&hl=en",
+                      packageName = "",
+                      accentHex = 0xFF4285F4
+                  ),
+
                   // Groceries & Quick Commerce
                   StoreConfig(
                       id = "blinkit",
@@ -577,7 +666,7 @@ jobs:
                                   name = o.getString("name"),
                                   categories = setOf(cat),
                                   searchUrlTemplate = o.getString("url"),
-                                  accentHex = 0xFF475569,
+                                  accentHex = 0xFF0284C7,
                                   isCustom = true
                               )
                           )
@@ -618,9 +707,9 @@ jobs:
                   }
 
                   var results = [];
-                  var seen = {};
+                  var seenTitles = {};
                   var priceRegex = /(?:₹|Rs\\.?|INR)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)/i;
-                  var qtyRegex = /\\b((?:pack|combo|set|pair)\\s+of\\s+\\d+|\\d+\\s*[x×]\\s*\\d+(?:\\.\\d+)?\\s*(?:kg|kgs|g|gm|gms|grams|ml|l|ltr|pcs|units|tabs|tablets|caps)|\\d+(?:\\.\\d+)?\\s*(?:kg|kgs|gm|gms|grams|gram|g|ml|ltr|litres|litre|l)|\\d+\\s*(?:eggs|egg|pcs|pieces|piece|pc|packs|pack|units|unit|tablets|tablet|tabs|tab|capsules|capsule|caps|sachets|strips|pouches|bottles|cans|bars|slices|rolls|wipes|diapers|pads))\\b/i;
+                  var qtyRegex = /\\b((?:pack|combo|set|pair)\\s+of\\s+\\d+|\\d+\\s*[x×]\\s*\\d+(?:\\.\\d+)?\\s*(?:kg|kgs|gm|gms|grams|g|ml|l|ltr|pcs|units|tabs|tablets|caps)|(?:32|64|128|256|512)\\s*GB|[12]\\s*TB|(?:(?![23456]\\s*g\\b)\\d+(?:\\.\\d+)?\\s*(?:kg|kgs|gm|gms|grams|gram|g|ml|ltr|litres|litre|l))|\\d+\\s*(?:eggs|egg|pcs|pieces|piece|pc|packs|pack|units|unit|tablets|tablet|tabs|tab|capsules|capsule|caps|sachets|strips|pouches|bottles|cans|bars|slices|rolls|wipes|diapers|pads))\\b/i;
 
                   function cleanText(s) {
                     return (s || '')
@@ -642,6 +731,7 @@ jobs:
                            low.indexOf('transparent') !== -1 ||
                            low.indexOf('pixel') !== -1 ||
                            low.indexOf('assured') !== -1 ||
+                           low.indexOf('wow') !== -1 ||
                            low.indexOf('veg') !== -1;
                   }
 
@@ -652,21 +742,32 @@ jobs:
                       img.getAttribute('src'),
                       img.getAttribute('data-src'),
                       img.getAttribute('data-lazy-src'),
-                      img.getAttribute('data-original')
+                      img.getAttribute('data-original'),
+                      img.getAttribute('data-image-src')
                     ];
                     var srcset = img.getAttribute('srcset') || img.getAttribute('data-srcset');
                     if (srcset) {
-                      var first = srcset.split(',')[0].trim().split(' ')[0];
-                      if (first) candidates.push(first);
+                      var parts = srcset.split(',');
+                      var pick = parts[parts.length - 1].trim().split(' ')[0];
+                      if (pick) candidates.unshift(pick);
+                    }
+                    // Check <picture><source>
+                    if (img.parentElement && img.parentElement.tagName === 'PICTURE') {
+                      var srcEl = img.parentElement.querySelector('source[srcset]');
+                      if (srcEl) {
+                        var ps = (srcEl.getAttribute('srcset') || '').split(',')[0].trim().split(' ')[0];
+                        if (ps) candidates.push(ps);
+                      }
                     }
                     for (var i = 0; i < candidates.length; i++) {
                       var u = (candidates[i] || '').trim();
                       if (!u) continue;
                       if (u.indexOf('data:image/svg') === 0 || u.indexOf('data:image/gif') === 0) continue;
+                      if (u.indexOf('data:image/') === 0 && u.length < 250) continue;
                       if (isBadgeImage(u)) continue;
                       if (u.indexOf('//') === 0) u = 'https:' + u;
                       if (u.indexOf('/') === 0) u = window.location.origin + u;
-                      if (u.indexOf('http://') === 0 || u.indexOf('https://') === 0) return u;
+                      if (u.indexOf('http://') === 0 || u.indexOf('https://') === 0 || u.indexOf('data:image/') === 0) return u;
                     }
                     return '';
                   }
@@ -682,8 +783,8 @@ jobs:
                       var r = imgs[i].getBoundingClientRect();
                       var w = r.width || imgs[i].naturalWidth || 0;
                       var h = r.height || imgs[i].naturalHeight || 0;
-                      if (w > 0 && h > 0 && (w < 48 || h < 48)) continue;
-                      var area = (w || 60) * (h || 60);
+                      if (w > 0 && h > 0 && (w < 44 || h < 44)) continue;
+                      var area = (w || 64) * (h || 64);
                       if (area > bestArea) {
                         bestArea = area;
                         best = url;
@@ -710,44 +811,95 @@ jobs:
                     return '';
                   }
 
-                  function isNoisePrice(text) {
-                    var lower = text.toLowerCase();
-                    return lower.indexOf('off') !== -1 ||
-                           lower.indexOf('save') !== -1 ||
-                           lower.indexOf('cashback') !== -1 ||
-                           lower.indexOf('free delivery') !== -1 ||
-                           lower.indexOf('min order') !== -1 ||
-                           lower.indexOf('above') !== -1 ||
-                           lower.indexOf('coupon') !== -1;
+                  // Checks node AND immediate parent context to block EMI, exchange offers, cashback, bank discounts
+                  function isNoisePriceContext(el, nodeText) {
+                    var parentText = (el && el.parentElement) ? cleanText(el.parentElement.innerText) : '';
+                    var grandText = (el && el.parentElement && el.parentElement.parentElement)
+                        ? cleanText(el.parentElement.parentElement.innerText) : '';
+                    var combined = (nodeText + ' ' + parentText.slice(0, 90)).toLowerCase();
+                    if (grandText.length <= 90) combined += ' ' + grandText.toLowerCase();
+
+                    var badTerms = [
+                      'exchange', 'emi', '/month', '/mo', 'per month', 'wow!', 'wow ',
+                      'off', 'save', 'cashback', 'free delivery', 'min order', 'above',
+                      'coupon', 'bank offer', 'upto', 'up to', 'no cost', 'instant discount',
+                      'starting at', 'extra '
+                    ];
+                    for (var b = 0; b < badTerms.length; b++) {
+                      if (combined.indexOf(badTerms[b]) !== -1) return true;
+                    }
+                    return false;
                   }
 
-                  function addResult(title, priceNum, priceDisp, mrpNum, mrpDisp, qty, imgUrl, url) {
+                  function addResult(title, priceNum, priceDisp, mrpNum, mrpDisp, qty, imgUrl, url, merchant) {
                     if (!title || title.length < 3) return;
                     if (!priceNum || isNaN(priceNum) || priceNum < 5 || priceNum > 500000) return;
-                    var key = title.toLowerCase().slice(0, 32) + '_' + Math.round(priceNum);
-                    if (seen[key]) return;
-                    seen[key] = true;
+                    var normKey = (merchant || '$storeId').toLowerCase() + '_' + title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 34);
+                    if (seenTitles[normKey]) return;
+                    seenTitles[normKey] = true;
                     results.push({
-                      title: title.slice(0, 95),
+                      title: title.slice(0, 100),
                       price: priceNum,
                       priceDisplay: priceDisp,
                       mrp: mrpNum || 0,
                       mrpDisplay: mrpDisp || '',
                       quantity: qty || '',
                       imageUrl: imgUrl || '',
-                      url: url || window.location.href
+                      url: url || window.location.href,
+                      merchant: merchant || ''
                     });
                   }
 
-                  // Amazon-specific fast path
+                  // 1. Google Shopping India fast-lane extractor (returns multi-store results with real merchant names!)
+                  if ('$storeId' === 'google_shopping') {
+                    var gCards = document.querySelectorAll('.sh-dgr__grid-result, .sh-dlr__list-result, .i0X6df, .KZmu8e, div[data-docid]');
+                    for (var g = 0; g < gCards.length && results.length < 10; g++) {
+                      var card = gCards[g];
+                      var gTitleEl = card.querySelector('h3, h4, .tAxDx, .Xjkr3b, [role="heading"]');
+                      var gText = cleanText(card.innerText);
+                      var gMatch = gText.match(priceRegex);
+                      if (!gTitleEl || !gMatch) continue;
+                      var gNum = parseFloat(gMatch[1].replace(/,/g, ''));
+                      var gTitle = cleanText(gTitleEl.innerText);
+                      var gMerchEl = card.querySelector('.aULzUe, .IuHnof, .E5ocAb, .zPEcBd');
+                      var gMerch = gMerchEl ? cleanText(gMerchEl.innerText) : '';
+                      if (!gMerch) {
+                        var spans = card.querySelectorAll('div, span');
+                        for (var s = spans.length - 1; s >= 0; s--) {
+                          var st = cleanText(spans[s].innerText);
+                          if (st.length >= 3 && st.length <= 26 && !priceRegex.test(st) && st !== gTitle &&
+                              st.toLowerCase().indexOf('delivery') === -1 && st.toLowerCase().indexOf('free') === -1) {
+                            gMerch = st;
+                            break;
+                          }
+                        }
+                      }
+                      var gLink = card.querySelector('a[href]');
+                      var gImg = findBestImage(card);
+                      var gQty = findQuantityInContainer(card, gTitle);
+                      addResult(
+                        gTitle,
+                        gNum,
+                        '₹' + Math.round(gNum).toLocaleString('en-IN'),
+                        0,
+                        '',
+                        gQty,
+                        gImg,
+                        gLink ? gLink.href : window.location.href,
+                        gMerch
+                      );
+                    }
+                  }
+
+                  // 2. Amazon.in dedicated extractor
                   if ('$storeId' === 'amazon') {
-                    var cards = document.querySelectorAll('[data-component-type="s-search-result"]');
-                    for (var i = 0; i < cards.length && results.length < 4; i++) {
-                      var titleEl = cards[i].querySelector('h2');
-                      var priceEl = cards[i].querySelector('.a-price .a-price-whole');
-                      var mrpEl = cards[i].querySelector('.a-text-price .a-offscreen');
-                      var linkEl = cards[i].querySelector('h2 a');
-                      var imgEl = cards[i].querySelector('img.s-image');
+                    var aCards = document.querySelectorAll('[data-component-type="s-search-result"]');
+                    for (var i = 0; i < aCards.length && results.length < 4; i++) {
+                      var titleEl = aCards[i].querySelector('h2');
+                      var priceEl = aCards[i].querySelector('.a-price:not(.a-text-price) .a-price-whole');
+                      var mrpEl = aCards[i].querySelector('.a-text-price .a-offscreen');
+                      var linkEl = aCards[i].querySelector('h2 a');
+                      var imgEl = aCards[i].querySelector('img.s-image');
                       if (titleEl && priceEl) {
                         var rawP = cleanText(priceEl.innerText).replace(/[^0-9.]/g, '');
                         var num = parseFloat(rawP);
@@ -755,7 +907,7 @@ jobs:
                         var mrpMatch = mrpText.match(priceRegex);
                         var mrpNum = mrpMatch ? parseFloat(mrpMatch[1].replace(/,/g, '')) : 0;
                         var titleStr = cleanText(titleEl.innerText);
-                        var qtyStr = findQuantityInContainer(cards[i], titleStr);
+                        var qtyStr = findQuantityInContainer(aCards[i], titleStr);
                         addResult(
                           titleStr,
                           num,
@@ -764,31 +916,39 @@ jobs:
                           mrpNum > num ? '₹' + Math.round(mrpNum).toLocaleString('en-IN') : '',
                           qtyStr,
                           resolveImgUrl(imgEl),
-                          linkEl ? linkEl.href : window.location.href
+                          linkEl ? linkEl.href : window.location.href,
+                          ''
                         );
                       }
                     }
                   }
 
-                  // Universal smart DOM card scanner with image, MRP & quantity extraction
+                  // 3. Universal smart DOM card scanner (1 primary selling price per card, ignoring EMI & Exchange offers!)
                   if (results.length === 0) {
                     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null, false);
                     var priceNodes = [];
                     var node;
                     while ((node = walker.nextNode())) {
                       var t = cleanText(node.nodeValue);
-                      if (t.length >= 2 && t.length <= 28 && priceRegex.test(t) && !isNoisePrice(t)) {
+                      if (t.length >= 2 && t.length <= 26 && priceRegex.test(t)) {
                         var parent = node.parentElement;
                         if (parent && parent.offsetHeight > 0 && parent.offsetWidth > 0) {
                           var style = window.getComputedStyle(parent);
                           if (style.textDecorationLine && style.textDecorationLine.indexOf('line-through') !== -1) {
                             continue;
                           }
-                          priceNodes.push({ el: parent, text: t });
+                          if (isNoisePriceContext(parent, t)) continue;
+                          var fontSize = parseFloat(style.fontSize || '14') || 14;
+                          var fontWeight = parseInt(style.fontWeight || '400', 10) || 400;
+                          priceNodes.push({ el: parent, text: t, score: fontSize + (fontWeight >= 600 ? 4 : 0) });
                         }
                       }
                     }
 
+                    // Sort candidate price nodes so prominent bold selling prices win over smaller footnotes
+                    priceNodes.sort(function(a, b) { return b.score - a.score; });
+
+                    var usedContainers = [];
                     for (var j = 0; j < priceNodes.length && results.length < 4; j++) {
                       var pEl = priceNodes[j].el;
                       var match = priceNodes[j].text.match(priceRegex);
@@ -797,6 +957,7 @@ jobs:
                       if (isNaN(num) || num < 5) continue;
 
                       var container = pEl;
+                      var cardEl = null;
                       var bestTitle = '';
                       var bestImg = '';
                       var bestMrpNum = 0;
@@ -808,11 +969,9 @@ jobs:
                         container = container.parentElement;
                         if (!container) break;
                         var rect = container.getBoundingClientRect();
-                        if (rect.height < 60 || rect.height > 660) continue;
+                        if (rect.height < 65 || rect.height > 660) continue;
 
-                        if (!bestImg) {
-                          bestImg = findBestImage(container);
-                        }
+                        if (!bestImg) bestImg = findBestImage(container);
 
                         if (container.tagName === 'A' && container.href) {
                           bestHref = container.href;
@@ -825,7 +984,7 @@ jobs:
                           var mrpCands = container.querySelectorAll('del, s, span, div');
                           for (var m = 0; m < mrpCands.length; m++) {
                             var mt = cleanText(mrpCands[m].innerText);
-                            if (mt.length <= 16 && priceRegex.test(mt)) {
+                            if (mt.length <= 18 && priceRegex.test(mt)) {
                               var ms = window.getComputedStyle(mrpCands[m]);
                               if (ms.textDecorationLine && ms.textDecorationLine.indexOf('line-through') !== -1) {
                                 var mm = mt.match(priceRegex);
@@ -840,7 +999,7 @@ jobs:
                           }
                         }
 
-                        var candidates = container.querySelectorAll('h1, h2, h3, h4, p, div, span');
+                        var candidates = container.querySelectorAll('h1, h2, h3, h4, p, div, span, a');
                         for (var k = 0; k < candidates.length; k++) {
                           var cand = candidates[k];
                           if (cand === pEl || cand.contains(pEl)) continue;
@@ -850,7 +1009,9 @@ jobs:
                             var low = ct.toLowerCase();
                             if (low === 'add' || low === 'add to cart' || low.indexOf('mins') === ct.length - 4 ||
                                 low.indexOf('off') === ct.length - 3 || low.indexOf('sponsored') !== -1 ||
-                                low.indexOf('out of stock') !== -1 || low.indexOf('notify') !== -1) {
+                                low.indexOf('out of stock') !== -1 || low.indexOf('notify') !== -1 ||
+                                low.indexOf('warranty') !== -1 || low.indexOf('get it by') !== -1 ||
+                                low.indexOf('only few left') !== -1 || low.indexOf('exchange') !== -1) {
                               continue;
                             }
                             if (ct.length > bestTitle.length) {
@@ -859,12 +1020,30 @@ jobs:
                           }
                         }
 
-                        if (!bestQty) {
-                          bestQty = findQuantityInContainer(container, bestTitle);
-                        }
+                        if (!bestQty) bestQty = findQuantityInContainer(container, bestTitle);
 
-                        if (bestTitle.length >= 8 && bestImg) break;
+                        if (bestTitle.length >= 8 && bestImg) {
+                          cardEl = container;
+                          break;
+                        }
                       }
+
+                      // Skip if we already extracted a primary price from this exact product card
+                      if (cardEl) {
+                        var dupCard = false;
+                        for (var u = 0; u < usedContainers.length; u++) {
+                          if (usedContainers[u] === cardEl || usedContainers[u].contains(cardEl) || cardEl.contains(usedContainers[u])) {
+                            dupCard = true;
+                            break;
+                          }
+                        }
+                        if (dupCard) continue;
+                        usedContainers.push(cardEl);
+                      }
+
+                      // Sanity check: if MRP is > 5x the extracted price (>80% off on an expensive item),
+                      // it's almost certainly an EMI installment, not the selling price.
+                      if (bestMrpNum >= 10000 && num < bestMrpNum * 0.2) continue;
 
                       if (bestTitle.length >= 4) {
                         addResult(
@@ -875,7 +1054,8 @@ jobs:
                           bestMrpDisp,
                           bestQty,
                           bestImg,
-                          bestHref
+                          bestHref,
+                          ''
                         );
                       }
                     }
@@ -920,8 +1100,10 @@ jobs:
               private val storeLookup = mutableMapOf<String, StoreConfig>()
               private val mainHandler = Handler(Looper.getMainLooper())
 
-              private val mobileUserAgent =
-                  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+              companion object {
+                  const val MOBILE_USER_AGENT =
+                      "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+              }
 
               @SuppressLint("SetJavaScriptEnabled")
               fun getOrCreate(store: StoreConfig): WebView {
@@ -939,7 +1121,7 @@ jobs:
                               loadWithOverviewMode = true
                               useWideViewPort = true
                               mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                              userAgentString = mobileUserAgent
+                              userAgentString = MOBILE_USER_AGENT
                               setSupportZoom(true)
                               builtInZoomControls = true
                               displayZoomControls = false
@@ -988,7 +1170,7 @@ jobs:
               }
 
               private fun scheduleExtraction(webView: WebView, storeId: String) {
-                  val delays = listOf(1600L, 3800L, 6500L)
+                  val delays = listOf(1400L, 3500L, 6200L)
                   delays.forEach { delay ->
                       mainHandler.postDelayed({
                           if (webViews[storeId] === webView) {
@@ -1023,11 +1205,18 @@ jobs:
                               val title = o.optString("title", "")
                               val jsQty = o.optString("quantity", "").trim()
                               val finalQty = jsQty.ifBlank { QuantityParser.extractFromText(title) }
+                              val merchantRaw = o.optString("merchant", "").trim()
+                              val isGoogle = store.id == "google_shopping"
+                              val (displayName, accent) = if (isGoogle && merchantRaw.isNotBlank()) {
+                                  QuantityParser.matchMerchantStyle(merchantRaw)
+                              } else {
+                                  store.name to store.accentHex
+                              }
                               parsed.add(
                                   ExtractedItem(
                                       storeId = store.id,
-                                      storeName = store.name,
-                                      accentHex = store.accentHex,
+                                      storeName = displayName,
+                                      accentHex = accent,
                                       title = title,
                                       price = o.optDouble("price", 0.0),
                                       priceDisplay = o.optString("priceDisplay", ""),
@@ -1035,7 +1224,8 @@ jobs:
                                       mrpDisplay = o.optString("mrpDisplay", ""),
                                       quantity = finalQty,
                                       imageUrl = o.optString("imageUrl", ""),
-                                      productUrl = o.optString("url", "")
+                                      productUrl = o.optString("url", ""),
+                                      fromGoogle = isGoogle
                                   )
                               )
                           }
@@ -1103,7 +1293,10 @@ jobs:
           import androidx.compose.ui.unit.sp
           import androidx.compose.ui.viewinterop.AndroidView
           import androidx.compose.ui.zIndex
+          import coil.ImageLoader
           import coil.compose.AsyncImage
+          import coil.request.ImageRequest
+          import okhttp3.OkHttpClient
 
           private val BrandTeal = Color(0xFF0D9488)
           private val BrandTealDark = Color(0xFF0F766E)
@@ -1111,10 +1304,27 @@ jobs:
 
           class MainActivity : ComponentActivity() {
               private lateinit var webViewPool: WebViewPool
+              private lateinit var browserImageLoader: ImageLoader
               private val searchStates = mutableStateMapOf<String, StoreSearchState>()
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+
+                  // Custom Coil ImageLoader with browser User-Agent so Flipkart/Amazon/Blinkit/Zepto CDNs load images reliably
+                  val okHttp = OkHttpClient.Builder()
+                      .addInterceptor { chain ->
+                          val req = chain.request().newBuilder()
+                              .header("User-Agent", WebViewPool.MOBILE_USER_AGENT)
+                              .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                              .build()
+                          chain.proceed(req)
+                      }
+                      .build()
+
+                  browserImageLoader = ImageLoader.Builder(this)
+                      .okHttpClient(okHttp)
+                      .crossfade(true)
+                      .build()
 
                   webViewPool = WebViewPool(this) { storeId, status, items, url ->
                       val prev = searchStates[storeId] ?: StoreSearchState()
@@ -1161,6 +1371,7 @@ jobs:
                       MaterialTheme(colorScheme = colorScheme) {
                           PricePulseScreen(
                               webViewPool = webViewPool,
+                              imageLoader = browserImageLoader,
                               searchStates = searchStates,
                               darkMode = darkMode,
                               onToggleDarkMode = {
@@ -1181,6 +1392,7 @@ jobs:
           @Composable
           fun PricePulseScreen(
               webViewPool: WebViewPool,
+              imageLoader: ImageLoader,
               searchStates: MutableMap<String, StoreSearchState>,
               darkMode: Boolean,
               onToggleDarkMode: () -> Unit
@@ -1226,8 +1438,9 @@ jobs:
                   recentSearches = StoreRegistry.saveRecentSearch(context, q)
                   webViewPool.cancelPending()
 
+                  // Load Google Shopping immediately at 0ms, then wave remaining stores smoothly
                   activeStores.forEachIndexed { idx, store ->
-                      val waveDelay = (idx / 5) * 450L
+                      val waveDelay = if (store.id == "google_shopping") 0L else ((idx / 5) * 450L) + 150L
                       webViewPool.loadSearch(store, q, userLocation, delayMs = waveDelay)
                   }
               }
@@ -1245,7 +1458,6 @@ jobs:
                                   .statusBarsPadding()
                                   .padding(horizontal = 14.dp, vertical = 10.dp)
                           ) {
-                              // Brand + Location + Theme + Store Toggles
                               Row(
                                   verticalAlignment = Alignment.CenterVertically,
                                   horizontalArrangement = Arrangement.SpaceBetween,
@@ -1560,6 +1772,7 @@ jobs:
                       if (selectedTabId == "compare") {
                           CompareOverlay(
                               activeStores = activeStores,
+                              imageLoader = imageLoader,
                               searchStates = searchStates,
                               lastSearchedQuery = lastSearchedQuery,
                               sortMode = sortMode,
@@ -1672,6 +1885,7 @@ jobs:
           @Composable
           private fun CompareOverlay(
               activeStores: List<StoreConfig>,
+              imageLoader: ImageLoader,
               searchStates: Map<String, StoreSearchState>,
               lastSearchedQuery: String,
               sortMode: SortMode,
@@ -1685,6 +1899,7 @@ jobs:
               modifier: Modifier = Modifier
           ) {
               val cs = MaterialTheme.colorScheme
+              val context = LocalContext.current
               val activeIds = remember(activeStores) { activeStores.map { it.id }.toSet() }
               val storeMap = remember(activeStores) { activeStores.associateBy { it.id } }
 
@@ -1695,7 +1910,7 @@ jobs:
                       "30 Eggs",
                       "Chicken Breast 500g",
                       "Dolo 650",
-                      "Sony WH-1000XM5"
+                      "OPPO Find X9s"
                   )
                   LazyColumn(
                       modifier = modifier,
@@ -1716,14 +1931,14 @@ jobs:
                           ) {
                               Column {
                                   Text(
-                                      "One search, ${activeStores.size} platforms",
+                                      "Google + ${activeStores.size - 1} stores in one tap",
                                       fontWeight = FontWeight.Bold,
                                       fontSize = 20.sp,
                                       color = Color.White
                                   )
                                   Spacer(Modifier.height(6.dp))
                                   Text(
-                                      "Compare live prices, pack sizes, and discounts across Groceries, Meat & Fresh, Shopping, Pharmacy, and Food.",
+                                      "Searches Google Shopping first for instant multi-store prices, plus live local tabs for Blinkit, Zepto, DMart, Licious, BigBasket, and more.",
                                       fontSize = 13.sp,
                                       color = Color.White.copy(alpha = 0.88f),
                                       lineHeight = 19.sp
@@ -1801,26 +2016,31 @@ jobs:
                   return
               }
 
-              val rawItems = activeIds.flatMap { id -> searchStates[id]?.items ?: emptyList() }
-              val filteredItems = if (strictMatchOnly) {
-                  val matched = rawItems.filter { it.relevanceScore(lastSearchedQuery) > 0 }
-                  matched.ifEmpty { rawItems }
-              } else {
-                  rawItems
-              }
+              // Deduplicate identical store+title+price items (e.g. if both Google and direct store found the exact same offer)
+              val rawItems = activeIds
+                  .flatMap { id -> searchStates[id]?.items ?: emptyList() }
+                  .distinctBy {
+                      it.storeName.lowercase() + "_" + it.title.lowercase().take(24) + "_" + it.price.toInt()
+                  }
 
-              val sortedItems = when (sortMode) {
-                  SortMode.LOWEST_PRICE -> filteredItems.sortedBy { it.price }
-                  SortMode.BEST_MATCH -> filteredItems.sortedWith(
+              val (strongMatches, otherResults) = rawItems.partition { it.isStrongMatch(lastSearchedQuery) }
+
+              fun sortList(list: List<ExtractedItem>): List<ExtractedItem> = when (sortMode) {
+                  SortMode.LOWEST_PRICE -> list.sortedBy { it.price }
+                  SortMode.BEST_MATCH -> list.sortedWith(
                       compareByDescending<ExtractedItem> { it.relevanceScore(lastSearchedQuery) }
                           .thenBy { it.price }
                   )
-                  SortMode.BY_STORE -> filteredItems.sortedWith(
+                  SortMode.BY_STORE -> list.sortedWith(
                       compareBy<ExtractedItem> { it.storeName }.thenBy { it.price }
                   )
               }
 
-              val bestDeal = sortedItems.minByOrNull { it.price }
+              val primarySorted = sortList(strongMatches)
+              val secondarySorted = if (strictMatchOnly) emptyList() else sortList(otherResults)
+
+              // Best Deal ONLY picks from strong matches (so ₹199 phone cases never hijack an ₹84,999 phone search!)
+              val bestDeal = primarySorted.minByOrNull { it.price }
               val loadingCount = activeIds.count { searchStates[it]?.status == LoadStatus.LOADING }
               val doneCount = activeIds.count { searchStates[it]?.status == LoadStatus.DONE }
               val progress = if (activeStores.isEmpty()) 1f else doneCount.toFloat() / activeStores.size.toFloat()
@@ -1838,7 +2058,7 @@ jobs:
                               modifier = Modifier.fillMaxWidth()
                           ) {
                               Text(
-                                  text = "$doneCount / ${activeStores.size} stores synced · ${sortedItems.size} offers",
+                                  text = "$doneCount / ${activeStores.size} sources synced · ${primarySorted.size} matches",
                                   fontSize = 12.sp,
                                   fontWeight = FontWeight.Medium,
                                   color = cs.onSurfaceVariant
@@ -1865,7 +2085,7 @@ jobs:
                               )
                           }
 
-                          // Best Deal Summary Banner
+                          // Best Deal Banner (strictly from verified top matches)
                           if (bestDeal != null) {
                               Box(
                                   modifier = Modifier
@@ -1877,7 +2097,7 @@ jobs:
                                           )
                                       )
                                       .clickable { onViewStoreTab(bestDeal.storeId) }
-                                      .padding(horizontal = 14.dp, vertical = 11.dp)
+                                      .padding(horizontal = 14.dp, vertical = 12.dp)
                               ) {
                                   Row(
                                       verticalAlignment = Alignment.CenterVertically,
@@ -1886,22 +2106,22 @@ jobs:
                                   ) {
                                       Column(Modifier.weight(1f)) {
                                           Text(
-                                              text = "BEST PRICE FOUND · ${bestDeal.storeName.uppercase()}",
+                                              text = "BEST MATCHING PRICE · ${bestDeal.storeName.uppercase()}",
                                               fontSize = 10.sp,
                                               fontWeight = FontWeight.Bold,
                                               color = Color.White.copy(alpha = 0.85f)
                                           )
-                                          Spacer(Modifier.height(2.dp))
+                                          Spacer(Modifier.height(3.dp))
                                           Text(
                                               text = bestDeal.title,
                                               fontSize = 13.sp,
                                               fontWeight = FontWeight.SemiBold,
                                               color = Color.White,
-                                              maxLines = 1,
+                                              maxLines = 2,
                                               overflow = TextOverflow.Ellipsis
                                           )
                                       }
-                                      Spacer(Modifier.width(10.dp))
+                                      Spacer(Modifier.width(12.dp))
                                       Column(horizontalAlignment = Alignment.End) {
                                           Text(
                                               text = bestDeal.priceDisplay,
@@ -1921,7 +2141,6 @@ jobs:
                               }
                           }
 
-                          // Interactive Sort & Match Filter Bar
                           Row(
                               modifier = Modifier
                                   .fillMaxWidth()
@@ -1949,13 +2168,13 @@ jobs:
                                           modifier = Modifier.size(15.dp)
                                       )
                                   },
-                                  label = { Text("Exact Match", fontSize = 12.sp) }
+                                  label = { Text("Hide Related", fontSize = 12.sp) }
                               )
                           }
                       }
                   }
 
-                  if (sortedItems.isEmpty() && loadingCount == 0) {
+                  if (primarySorted.isEmpty() && secondarySorted.isEmpty() && loadingCount == 0) {
                       item {
                           Surface(
                               color = cs.surface,
@@ -1967,7 +2186,7 @@ jobs:
                                   Text("No prices extracted yet", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = cs.onSurface)
                                   Spacer(Modifier.height(4.dp))
                                   Text(
-                                      "Tap any store tab above to check results live or set your delivery pincode once, then tap Re-scan.",
+                                      "Tap Google or any store tab above to check results live or set your delivery pincode once, then tap Re-scan.",
                                       fontSize = 13.sp,
                                       color = cs.onSurfaceVariant
                                   )
@@ -1976,208 +2195,40 @@ jobs:
                       }
                   }
 
-                  itemsIndexed(sortedItems) { _, item ->
+                  itemsIndexed(primarySorted) { _, item ->
                       val store = storeMap[item.storeId]
                       val isCheapest = bestDeal != null && item.price == bestDeal.price
+                      ProductResultCard(
+                          item = item,
+                          store = store,
+                          isCheapest = isCheapest,
+                          imageLoader = imageLoader,
+                          onViewStoreTab = onViewStoreTab,
+                          onOpenExternal = onOpenExternal
+                      )
+                  }
 
-                      Surface(
-                          color = cs.surface,
-                          shadowElevation = 1.dp,
-                          shape = RoundedCornerShape(18.dp),
-                          modifier = Modifier
-                              .fillMaxWidth()
-                              .clickable { onViewStoreTab(item.storeId) }
-                      ) {
-                          Row(
-                              modifier = Modifier.padding(12.dp),
-                              verticalAlignment = Alignment.Top
-                          ) {
-                              // Product Image Thumbnail
-                              Box(
-                                  modifier = Modifier
-                                      .size(88.dp)
-                                      .clip(RoundedCornerShape(14.dp))
-                                      .background(Color.White)
-                                      .border(1.dp, cs.surfaceVariant, RoundedCornerShape(14.dp)),
-                                  contentAlignment = Alignment.Center
-                              ) {
-                                  if (item.imageUrl.isNotBlank()) {
-                                      AsyncImage(
-                                          model = item.imageUrl,
-                                          contentDescription = item.title,
-                                          contentScale = ContentScale.Fit,
-                                          modifier = Modifier
-                                              .fillMaxSize()
-                                              .padding(4.dp)
-                                      )
-                                  } else {
-                                      Icon(
-                                          Icons.Default.ShoppingBag,
-                                          contentDescription = null,
-                                          tint = Color(0xFFCBD5E1),
-                                          modifier = Modifier.size(30.dp)
-                                      )
-                                  }
-                              }
-
-                              Spacer(Modifier.width(12.dp))
-
-                              Column(modifier = Modifier.weight(1f)) {
-                                  Row(
-                                      verticalAlignment = Alignment.Top,
-                                      horizontalArrangement = Arrangement.SpaceBetween,
-                                      modifier = Modifier.fillMaxWidth()
-                                  ) {
-                                      // Store Badge + Quantity Pill + Lowest Badge
-                                      Column(
-                                          verticalArrangement = Arrangement.spacedBy(4.dp),
-                                          modifier = Modifier.weight(1f)
-                                      ) {
-                                          Row(
-                                              verticalAlignment = Alignment.CenterVertically,
-                                              horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                              modifier = Modifier.horizontalScroll(rememberScrollState())
-                                          ) {
-                                              Box(
-                                                  modifier = Modifier
-                                                      .clip(RoundedCornerShape(6.dp))
-                                                      .background(Color(item.accentHex))
-                                                      .padding(horizontal = 7.dp, vertical = 2.dp)
-                                              ) {
-                                                  Text(
-                                                      item.storeName,
-                                                      color = Color.White,
-                                                      fontSize = 10.sp,
-                                                      fontWeight = FontWeight.SemiBold
-                                                  )
-                                              }
-                                              if (item.quantity.isNotBlank()) {
-                                                  Row(
-                                                      verticalAlignment = Alignment.CenterVertically,
-                                                      modifier = Modifier
-                                                          .clip(RoundedCornerShape(6.dp))
-                                                          .background(Color(0xFFFEF3C7))
-                                                          .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                  ) {
-                                                      Icon(
-                                                          Icons.Default.Inventory2,
-                                                          contentDescription = null,
-                                                          tint = Color(0xFFB45309),
-                                                          modifier = Modifier.size(10.dp)
-                                                      )
-                                                      Spacer(Modifier.width(3.dp))
-                                                      Text(
-                                                          item.quantity,
-                                                          color = Color(0xFF92400E),
-                                                          fontSize = 10.sp,
-                                                          fontWeight = FontWeight.Bold
-                                                      )
-                                                  }
-                                              }
-                                              if (isCheapest) {
-                                                  Box(
-                                                      modifier = Modifier
-                                                          .clip(RoundedCornerShape(6.dp))
-                                                          .background(Color(0xFFDCFCE7))
-                                                          .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                  ) {
-                                                      Text(
-                                                          "Lowest",
-                                                          color = Color(0xFF15803D),
-                                                          fontSize = 10.sp,
-                                                          fontWeight = FontWeight.Bold
-                                                      )
-                                                  }
-                                              }
-                                          }
-                                      }
-
-                                      Spacer(Modifier.width(8.dp))
-
-                                      Column(horizontalAlignment = Alignment.End) {
-                                          Text(
-                                              item.priceDisplay,
-                                              fontSize = 18.sp,
-                                              fontWeight = FontWeight.ExtraBold,
-                                              color = cs.onSurface
-                                          )
-                                          if (item.mrpDisplay.isNotBlank()) {
-                                              Row(
-                                                  verticalAlignment = Alignment.CenterVertically,
-                                                  horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                              ) {
-                                                  Text(
-                                                      item.mrpDisplay,
-                                                      fontSize = 11.sp,
-                                                      color = cs.onSurfaceVariant,
-                                                      textDecoration = TextDecoration.LineThrough
-                                                  )
-                                                  if (item.discountPercent > 0) {
-                                                      Text(
-                                                          "${item.discountPercent}% off",
-                                                          fontSize = 10.sp,
-                                                          fontWeight = FontWeight.Bold,
-                                                          color = Color(0xFF16A34A)
-                                                      )
-                                                  }
-                                              }
-                                          }
-                                      }
-                                  }
-
-                                  Spacer(Modifier.height(5.dp))
-                                  Text(
-                                      item.title,
-                                      fontSize = 13.sp,
-                                      lineHeight = 18.sp,
-                                      color = cs.onSurface,
-                                      maxLines = 2,
-                                      overflow = TextOverflow.Ellipsis
-                                  )
-
-                                  Spacer(Modifier.height(9.dp))
-                                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                      Box(
-                                          modifier = Modifier
-                                              .clip(RoundedCornerShape(10.dp))
-                                              .background(cs.secondaryContainer)
-                                              .clickable { onViewStoreTab(item.storeId) }
-                                              .padding(horizontal = 11.dp, vertical = 6.dp)
-                                      ) {
-                                          Text(
-                                              "View Tab",
-                                              fontSize = 11.sp,
-                                              fontWeight = FontWeight.SemiBold,
-                                              color = cs.onSecondaryContainer
-                                          )
-                                      }
-                                      if (store != null) {
-                                          Row(
-                                              verticalAlignment = Alignment.CenterVertically,
-                                              modifier = Modifier
-                                                  .clip(RoundedCornerShape(10.dp))
-                                                  .border(1.dp, cs.onSurfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                                                  .clickable { onOpenExternal(store, item.productUrl) }
-                                                  .padding(horizontal = 11.dp, vertical = 6.dp)
-                                          ) {
-                                              Text(
-                                                  "Open App",
-                                                  fontSize = 11.sp,
-                                                  fontWeight = FontWeight.Medium,
-                                                  color = cs.onSurface
-                                              )
-                                              Spacer(Modifier.width(4.dp))
-                                              Icon(
-                                                  Icons.AutoMirrored.Filled.OpenInNew,
-                                                  contentDescription = null,
-                                                  tint = cs.onSurfaceVariant,
-                                                  modifier = Modifier.size(12.dp)
-                                              )
-                                          }
-                                      }
-                                  }
-                              }
-                          }
+                  // Push accessories & less-relevant items cleanly to the very bottom
+                  if (secondarySorted.isNotEmpty()) {
+                      item {
+                          Spacer(Modifier.height(6.dp))
+                          Text(
+                              "Other & Related Results (${secondarySorted.size})",
+                              fontSize = 12.sp,
+                              fontWeight = FontWeight.SemiBold,
+                              color = cs.onSurfaceVariant
+                          )
+                      }
+                      itemsIndexed(secondarySorted) { _, item ->
+                          val store = storeMap[item.storeId]
+                          ProductResultCard(
+                              item = item,
+                              store = store,
+                              isCheapest = false,
+                              imageLoader = imageLoader,
+                              onViewStoreTab = onViewStoreTab,
+                              onOpenExternal = onOpenExternal
+                          )
                       }
                   }
 
@@ -2200,6 +2251,218 @@ jobs:
                                       onClick = { onViewStoreTab(st.id) },
                                       label = { Text(st.name, fontSize = 12.sp) }
                                   )
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun ProductResultCard(
+              item: ExtractedItem,
+              store: StoreConfig?,
+              isCheapest: Boolean,
+              imageLoader: ImageLoader,
+              onViewStoreTab: (String) -> Unit,
+              onOpenExternal: (StoreConfig, String) -> Unit
+          ) {
+              val cs = MaterialTheme.colorScheme
+              val context = LocalContext.current
+
+              Surface(
+                  color = cs.surface,
+                  shadowElevation = 1.dp,
+                  shape = RoundedCornerShape(18.dp),
+                  modifier = Modifier
+                      .fillMaxWidth()
+                      .clickable { onViewStoreTab(item.storeId) }
+              ) {
+                  Row(
+                      modifier = Modifier.padding(12.dp),
+                      verticalAlignment = Alignment.Top
+                  ) {
+                      Box(
+                          modifier = Modifier
+                              .size(88.dp)
+                              .clip(RoundedCornerShape(14.dp))
+                              .background(Color.White)
+                              .border(1.dp, cs.surfaceVariant, RoundedCornerShape(14.dp)),
+                          contentAlignment = Alignment.Center
+                      ) {
+                          if (item.imageUrl.isNotBlank()) {
+                              AsyncImage(
+                                  model = ImageRequest.Builder(context)
+                                      .data(item.imageUrl)
+                                      .crossfade(true)
+                                      .build(),
+                                  imageLoader = imageLoader,
+                                  contentDescription = item.title,
+                                  contentScale = ContentScale.Fit,
+                                  modifier = Modifier
+                                      .fillMaxSize()
+                                      .padding(4.dp)
+                              )
+                          } else {
+                              Icon(
+                                  Icons.Default.ShoppingBag,
+                                  contentDescription = null,
+                                  tint = Color(0xFFCBD5E1),
+                                  modifier = Modifier.size(30.dp)
+                              )
+                          }
+                      }
+
+                      Spacer(Modifier.width(12.dp))
+
+                      Column(modifier = Modifier.weight(1f)) {
+                          Row(
+                              verticalAlignment = Alignment.Top,
+                              horizontalArrangement = Arrangement.SpaceBetween,
+                              modifier = Modifier.fillMaxWidth()
+                          ) {
+                              Row(
+                                  verticalAlignment = Alignment.CenterVertically,
+                                  horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                  modifier = Modifier
+                                      .weight(1f)
+                                      .horizontalScroll(rememberScrollState())
+                              ) {
+                                  Box(
+                                      modifier = Modifier
+                                          .clip(RoundedCornerShape(6.dp))
+                                          .background(Color(item.accentHex))
+                                          .padding(horizontal = 7.dp, vertical = 2.dp)
+                                  ) {
+                                      Text(
+                                          item.storeName,
+                                          color = Color.White,
+                                          fontSize = 10.sp,
+                                          fontWeight = FontWeight.SemiBold
+                                      )
+                                  }
+                                  if (item.quantity.isNotBlank()) {
+                                      Row(
+                                          verticalAlignment = Alignment.CenterVertically,
+                                          modifier = Modifier
+                                              .clip(RoundedCornerShape(6.dp))
+                                              .background(Color(0xFFFEF3C7))
+                                              .padding(horizontal = 6.dp, vertical = 2.dp)
+                                      ) {
+                                          Icon(
+                                              Icons.Default.Inventory2,
+                                              contentDescription = null,
+                                              tint = Color(0xFFB45309),
+                                              modifier = Modifier.size(10.dp)
+                                          )
+                                          Spacer(Modifier.width(3.dp))
+                                          Text(
+                                              item.quantity,
+                                              color = Color(0xFF92400E),
+                                              fontSize = 10.sp,
+                                              fontWeight = FontWeight.Bold
+                                          )
+                                      }
+                                  }
+                                  if (isCheapest) {
+                                      Box(
+                                          modifier = Modifier
+                                              .clip(RoundedCornerShape(6.dp))
+                                              .background(Color(0xFFDCFCE7))
+                                              .padding(horizontal = 6.dp, vertical = 2.dp)
+                                      ) {
+                                          Text(
+                                              "Lowest",
+                                              color = Color(0xFF15803D),
+                                              fontSize = 10.sp,
+                                              fontWeight = FontWeight.Bold
+                                          )
+                                      }
+                                  }
+                              }
+
+                              Spacer(Modifier.width(8.dp))
+
+                              Column(horizontalAlignment = Alignment.End) {
+                                  Text(
+                                      item.priceDisplay,
+                                      fontSize = 18.sp,
+                                      fontWeight = FontWeight.ExtraBold,
+                                      color = cs.onSurface
+                                  )
+                                  if (item.mrpDisplay.isNotBlank()) {
+                                      Row(
+                                          verticalAlignment = Alignment.CenterVertically,
+                                          horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                      ) {
+                                          Text(
+                                              item.mrpDisplay,
+                                              fontSize = 11.sp,
+                                              color = cs.onSurfaceVariant,
+                                              textDecoration = TextDecoration.LineThrough
+                                          )
+                                          if (item.discountPercent > 0) {
+                                              Text(
+                                                  "${item.discountPercent}% off",
+                                                  fontSize = 10.sp,
+                                                  fontWeight = FontWeight.Bold,
+                                                  color = Color(0xFF16A34A)
+                                              )
+                                          }
+                                      }
+                                  }
+                              }
+                          }
+
+                          Spacer(Modifier.height(5.dp))
+                          Text(
+                              item.title,
+                              fontSize = 13.sp,
+                              lineHeight = 18.sp,
+                              color = cs.onSurface,
+                              maxLines = 2,
+                              overflow = TextOverflow.Ellipsis
+                          )
+
+                          Spacer(Modifier.height(9.dp))
+                          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                              Box(
+                                  modifier = Modifier
+                                      .clip(RoundedCornerShape(10.dp))
+                                      .background(cs.secondaryContainer)
+                                      .clickable { onViewStoreTab(item.storeId) }
+                                      .padding(horizontal = 11.dp, vertical = 6.dp)
+                              ) {
+                                  Text(
+                                      "View Tab",
+                                      fontSize = 11.sp,
+                                      fontWeight = FontWeight.SemiBold,
+                                      color = cs.onSecondaryContainer
+                                  )
+                              }
+                              if (store != null) {
+                                  Row(
+                                      verticalAlignment = Alignment.CenterVertically,
+                                      modifier = Modifier
+                                          .clip(RoundedCornerShape(10.dp))
+                                          .border(1.dp, cs.onSurfaceVariant.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                          .clickable { onOpenExternal(store, item.productUrl) }
+                                          .padding(horizontal = 11.dp, vertical = 6.dp)
+                                  ) {
+                                      Text(
+                                          "Open App",
+                                          fontSize = 11.sp,
+                                          fontWeight = FontWeight.Medium,
+                                          color = cs.onSurface
+                                      )
+                                      Spacer(Modifier.width(4.dp))
+                                      Icon(
+                                          Icons.AutoMirrored.Filled.OpenInNew,
+                                          contentDescription = null,
+                                          tint = cs.onSurfaceVariant,
+                                          modifier = Modifier.size(12.dp)
+                                      )
+                                  }
                               }
                           }
                       }
@@ -2371,7 +2634,7 @@ jobs:
                               Text("Add Custom Store", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                               Spacer(Modifier.height(4.dp))
                               Text(
-                                  "Enter a site URL (e.g. thedeconstruct.in) — /search?q={q} is added automatically if omitted.",
+                                  "Enter a site URL (e.g. thedeconstruct.in) — /search?q={q}&type=product is added automatically.",
                                   fontSize = 11.sp,
                                   color = cs.onSurfaceVariant
                               )
@@ -2463,7 +2726,7 @@ jobs:
           }
           """)
 
-          print("PricePulse v2.1 Android project generated successfully.")
+          print("PricePulse v3.0 Android project generated successfully.")
           PYEOF
 
       - name: Build Debug APK
