@@ -27,7 +27,6 @@ jobs:
       - name: Generate PricePulse Android Project
         run: |
           python3 - << 'PYEOF'
-          import os
           from pathlib import Path
 
           def write(path: str, content: str):
@@ -86,8 +85,8 @@ jobs:
                   applicationId = "com.pricepulse.app"
                   minSdk = 24
                   targetSdk = 34
-                  versionCode = 1
-                  versionName = "1.0.0"
+                  versionCode = 2
+                  versionName = "2.0.0"
               }
 
               buildTypes {
@@ -129,6 +128,7 @@ jobs:
               implementation("androidx.compose.ui:ui-graphics")
               implementation("androidx.compose.material3:material3")
               implementation("androidx.compose.material:material-icons-extended")
+              implementation("io.coil-kt:coil-compose:2.6.0")
           }
           """)
 
@@ -170,7 +170,7 @@ jobs:
               android:viewportWidth="108"
               android:viewportHeight="108">
               <path
-                  android:fillColor="#0F766E"
+                  android:fillColor="#0D9488"
                   android:pathData="M0,0h108v108h-108z" />
               <path
                   android:fillColor="#FFFFFF"
@@ -188,6 +188,7 @@ jobs:
           import java.net.URLEncoder
 
           enum class StoreCategory(val label: String) {
+              ALL("All"),
               GROCERIES("Groceries"),
               MEAT_FRESH("Meat & Fresh"),
               SHOPPING("Shopping"),
@@ -195,25 +196,42 @@ jobs:
               FOOD("Food")
           }
 
+          enum class SortMode(val label: String) {
+              LOWEST_PRICE("Lowest Price"),
+              BEST_MATCH("Best Match"),
+              BY_STORE("By Store")
+          }
+
+          data class UserLocation(
+              val city: String = "Bengaluru",
+              val pincode: String = "560001"
+          )
+
           data class StoreConfig(
               val id: String,
               val name: String,
               val categories: Set<StoreCategory>,
               val searchUrlTemplate: String,
               val packageName: String = "",
-              val accentHex: Long = 0xFF0F766E,
+              val accentHex: Long = 0xFF0D9488,
               val autoExtract: Boolean = true,
               val dashQuery: Boolean = false,
+              val needsLocationPin: Boolean = false,
               val isCustom: Boolean = false
           ) {
-              fun buildSearchUrl(rawQuery: String): String {
+              fun buildSearchUrl(rawQuery: String, location: UserLocation): String {
                   val trimmed = rawQuery.trim()
                   val encoded = if (dashQuery) {
                       URLEncoder.encode(trimmed.lowercase().replace(Regex("\\\\s+"), "-"), "UTF-8")
                   } else {
                       URLEncoder.encode(trimmed, "UTF-8")
                   }
-                  return searchUrlTemplate.replace("{q}", encoded)
+                  val citySlug = location.city.trim().lowercase().replace(Regex("\\\\s+"), "-")
+                      .ifBlank { "bangalore" }
+                  return searchUrlTemplate
+                      .replace("{q}", encoded)
+                      .replace("{city}", citySlug)
+                      .replace("{pincode}", location.pincode.trim())
               }
           }
 
@@ -225,8 +243,16 @@ jobs:
               val price: Double,
               val priceDisplay: String,
               val mrpDisplay: String = "",
+              val imageUrl: String = "",
               val productUrl: String = ""
-          )
+          ) {
+              fun relevanceScore(query: String): Int {
+                  val tokens = query.lowercase().split(Regex("\\\\s+")).filter { it.length >= 2 }
+                  if (tokens.isEmpty()) return 1
+                  val lowerTitle = title.lowercase()
+                  return tokens.count { lowerTitle.contains(it) }
+              }
+          }
 
           enum class LoadStatus { IDLE, LOADING, DONE, ERROR }
 
@@ -245,7 +271,8 @@ jobs:
                       categories = setOf(StoreCategory.GROCERIES, StoreCategory.MEAT_FRESH),
                       searchUrlTemplate = "https://blinkit.com/s/?q={q}",
                       packageName = "com.grofers.customerapp",
-                      accentHex = 0xFFD97706
+                      accentHex = 0xFFD97706,
+                      needsLocationPin = true
                   ),
                   StoreConfig(
                       id = "zepto",
@@ -253,7 +280,8 @@ jobs:
                       categories = setOf(StoreCategory.GROCERIES, StoreCategory.MEAT_FRESH),
                       searchUrlTemplate = "https://www.zeptonow.com/search?query={q}",
                       packageName = "com.zeptoconsumerapp",
-                      accentHex = 0xFF6D28D9
+                      accentHex = 0xFF6D28D9,
+                      needsLocationPin = true
                   ),
                   StoreConfig(
                       id = "dmart",
@@ -261,7 +289,8 @@ jobs:
                       categories = setOf(StoreCategory.GROCERIES),
                       searchUrlTemplate = "https://www.dmart.in/searchResult?searchTerm={q}",
                       packageName = "in.dmart",
-                      accentHex = 0xFF15803D
+                      accentHex = 0xFF15803D,
+                      needsLocationPin = true
                   ),
                   StoreConfig(
                       id = "instamart",
@@ -269,7 +298,8 @@ jobs:
                       categories = setOf(StoreCategory.GROCERIES, StoreCategory.MEAT_FRESH),
                       searchUrlTemplate = "https://www.swiggy.com/instamart/search?custom_back=true&query={q}",
                       packageName = "in.swiggy.android",
-                      accentHex = 0xFFEA580C
+                      accentHex = 0xFFEA580C,
+                      needsLocationPin = true
                   ),
                   StoreConfig(
                       id = "bigbasket",
@@ -277,7 +307,8 @@ jobs:
                       categories = setOf(StoreCategory.GROCERIES, StoreCategory.MEAT_FRESH),
                       searchUrlTemplate = "https://www.bigbasket.com/ps/?q={q}",
                       packageName = "com.bigbasket.mobileapp",
-                      accentHex = 0xFF65A30D
+                      accentHex = 0xFF65A30D,
+                      needsLocationPin = true
                   ),
                   StoreConfig(
                       id = "jiomart",
@@ -285,7 +316,8 @@ jobs:
                       categories = setOf(StoreCategory.GROCERIES),
                       searchUrlTemplate = "https://www.jiomart.com/search/{q}",
                       packageName = "com.jpl.jiomart",
-                      accentHex = 0xFF0284C7
+                      accentHex = 0xFF0284C7,
+                      needsLocationPin = true
                   ),
 
                   // Meat & Fresh Specialists
@@ -295,7 +327,8 @@ jobs:
                       categories = setOf(StoreCategory.MEAT_FRESH),
                       searchUrlTemplate = "https://www.licious.in/search?q={q}",
                       packageName = "com.licious",
-                      accentHex = 0xFFE11D48
+                      accentHex = 0xFFE11D48,
+                      needsLocationPin = true
                   ),
                   StoreConfig(
                       id = "freshtohome",
@@ -303,7 +336,8 @@ jobs:
                       categories = setOf(StoreCategory.MEAT_FRESH),
                       searchUrlTemplate = "https://www.freshtohome.com/catalogsearch/result/?q={q}",
                       packageName = "com.freshtohome",
-                      accentHex = 0xFF059669
+                      accentHex = 0xFF059669,
+                      needsLocationPin = true
                   ),
 
                   // Shopping & Electronics
@@ -333,6 +367,14 @@ jobs:
                       dashQuery = true
                   ),
                   StoreConfig(
+                      id = "nykaa",
+                      name = "Nykaa",
+                      categories = setOf(StoreCategory.SHOPPING),
+                      searchUrlTemplate = "https://www.nykaa.com/search/result/?q={q}",
+                      packageName = "com.fsn.nykaa",
+                      accentHex = 0xFFEC4899
+                  ),
+                  StoreConfig(
                       id = "ajio",
                       name = "Ajio",
                       categories = setOf(StoreCategory.SHOPPING),
@@ -347,14 +389,6 @@ jobs:
                       searchUrlTemplate = "https://www.meesho.com/search?q={q}",
                       packageName = "com.meesho.supply",
                       accentHex = 0xFF9333EA
-                  ),
-                  StoreConfig(
-                      id = "nykaa",
-                      name = "Nykaa",
-                      categories = setOf(StoreCategory.SHOPPING),
-                      searchUrlTemplate = "https://www.nykaa.com/search/result/?q={q}",
-                      packageName = "com.fsn.nykaa",
-                      accentHex = 0xFFEC4899
                   ),
                   StoreConfig(
                       id = "croma",
@@ -407,22 +441,25 @@ jobs:
                       searchUrlTemplate = "https://www.swiggy.com/search?query={q}",
                       packageName = "in.swiggy.android",
                       accentHex = 0xFFEA580C,
-                      autoExtract = true
+                      needsLocationPin = true
                   ),
                   StoreConfig(
                       id = "zomato",
                       name = "Zomato",
                       categories = setOf(StoreCategory.FOOD),
-                      searchUrlTemplate = "https://www.zomato.com/bangalore/delivery?q={q}",
+                      searchUrlTemplate = "https://www.zomato.com/{city}/delivery?q={q}",
                       packageName = "com.application.zomato",
                       accentHex = 0xFFDC2626,
-                      autoExtract = true
+                      needsLocationPin = true
                   )
               )
 
               private const val PREFS_NAME = "pricepulse_prefs"
               private const val KEY_DISABLED = "disabled_store_ids"
               private const val KEY_CUSTOM = "custom_stores_json"
+              private const val KEY_CITY = "user_city"
+              private const val KEY_PINCODE = "user_pincode"
+              private const val KEY_RECENT = "recent_searches_json"
 
               fun loadDisabledIds(context: Context): Set<String> {
                   val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -430,8 +467,48 @@ jobs:
               }
 
               fun saveDisabledIds(context: Context, disabled: Set<String>) {
+                  context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                      .edit().putStringSet(KEY_DISABLED, disabled).apply()
+              }
+
+              fun loadLocation(context: Context): UserLocation {
                   val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                  prefs.edit().putStringSet(KEY_DISABLED, disabled).apply()
+                  return UserLocation(
+                      city = prefs.getString(KEY_CITY, "Bengaluru") ?: "Bengaluru",
+                      pincode = prefs.getString(KEY_PINCODE, "560001") ?: "560001"
+                  )
+              }
+
+              fun saveLocation(context: Context, loc: UserLocation) {
+                  context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                      .edit()
+                      .putString(KEY_CITY, loc.city.trim().ifBlank { "Bengaluru" })
+                      .putString(KEY_PINCODE, loc.pincode.trim())
+                      .apply()
+              }
+
+              fun loadRecentSearches(context: Context): List<String> {
+                  val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                      .getString(KEY_RECENT, "[]") ?: "[]"
+                  val out = mutableListOf<String>()
+                  try {
+                      val arr = JSONArray(raw)
+                      for (i in 0 until arr.length()) out.add(arr.getString(i))
+                  } catch (_: Exception) { }
+                  return out
+              }
+
+              fun saveRecentSearch(context: Context, query: String): List<String> {
+                  val clean = query.trim()
+                  if (clean.isEmpty()) return loadRecentSearches(context)
+                  val updated = (listOf(clean) + loadRecentSearches(context).filterNot {
+                      it.equals(clean, ignoreCase = true)
+                  }).take(8)
+                  val arr = JSONArray()
+                  updated.forEach { arr.put(it) }
+                  context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                      .edit().putString(KEY_RECENT, arr.toString()).apply()
+                  return updated
               }
 
               fun loadCustomStores(context: Context): List<StoreConfig> {
@@ -471,9 +548,7 @@ jobs:
                       arr.put(o)
                   }
                   context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                      .edit()
-                      .putString(KEY_CUSTOM, arr.toString())
-                      .apply()
+                      .edit().putString(KEY_CUSTOM, arr.toString()).apply()
               }
           }
           """)
@@ -501,6 +576,50 @@ jobs:
                     return (s || '').replace(/\\s+/g, ' ').trim();
                   }
 
+                  function resolveImgUrl(img) {
+                    if (!img) return '';
+                    var candidates = [
+                      img.currentSrc,
+                      img.getAttribute('src'),
+                      img.getAttribute('data-src'),
+                      img.getAttribute('data-lazy-src'),
+                      img.getAttribute('data-original')
+                    ];
+                    var srcset = img.getAttribute('srcset') || img.getAttribute('data-srcset');
+                    if (srcset) {
+                      var first = srcset.split(',')[0].trim().split(' ')[0];
+                      if (first) candidates.push(first);
+                    }
+                    for (var i = 0; i < candidates.length; i++) {
+                      var u = (candidates[i] || '').trim();
+                      if (!u) continue;
+                      if (u.indexOf('data:image/svg') === 0 || u.indexOf('data:image/gif') === 0) continue;
+                      if (u.indexOf('placeholder') !== -1 || u.indexOf('transparent') !== -1 || u.indexOf('pixel') !== -1) continue;
+                      if (u.indexOf('//') === 0) u = 'https:' + u;
+                      if (u.indexOf('/') === 0) u = window.location.origin + u;
+                      if (u.indexOf('http://') === 0 || u.indexOf('https://') === 0) return u;
+                    }
+                    return '';
+                  }
+
+                  function findBestImage(container) {
+                    if (!container) return '';
+                    var imgs = container.querySelectorAll('img');
+                    var best = '';
+                    var bestArea = 0;
+                    for (var i = 0; i < imgs.length; i++) {
+                      var url = resolveImgUrl(imgs[i]);
+                      if (!url) continue;
+                      var r = imgs[i].getBoundingClientRect();
+                      var area = (r.width || imgs[i].naturalWidth || 40) * (r.height || imgs[i].naturalHeight || 40);
+                      if (area > bestArea) {
+                        bestArea = area;
+                        best = url;
+                      }
+                    }
+                    return best;
+                  }
+
                   function isNoisePrice(text) {
                     var lower = text.toLowerCase();
                     return lower.indexOf('off') !== -1 ||
@@ -512,7 +631,7 @@ jobs:
                            lower.indexOf('coupon') !== -1;
                   }
 
-                  function addResult(title, priceNum, priceDisp, mrpDisp, url) {
+                  function addResult(title, priceNum, priceDisp, mrpDisp, imgUrl, url) {
                     if (!title || title.length < 3) return;
                     if (!priceNum || isNaN(priceNum) || priceNum < 5 || priceNum > 500000) return;
                     var key = title.toLowerCase().slice(0, 32) + '_' + Math.round(priceNum);
@@ -523,6 +642,7 @@ jobs:
                       price: priceNum,
                       priceDisplay: priceDisp,
                       mrpDisplay: mrpDisp || '',
+                      imageUrl: imgUrl || '',
                       url: url || window.location.href
                     });
                   }
@@ -533,16 +653,25 @@ jobs:
                     for (var i = 0; i < cards.length && results.length < 4; i++) {
                       var titleEl = cards[i].querySelector('h2');
                       var priceEl = cards[i].querySelector('.a-price .a-price-whole');
+                      var mrpEl = cards[i].querySelector('.a-text-price .a-offscreen');
                       var linkEl = cards[i].querySelector('h2 a');
+                      var imgEl = cards[i].querySelector('img.s-image');
                       if (titleEl && priceEl) {
                         var rawP = cleanText(priceEl.innerText).replace(/[^0-9.]/g, '');
                         var num = parseFloat(rawP);
-                        addResult(cleanText(titleEl.innerText), num, '₹' + Math.round(num).toLocaleString('en-IN'), '', linkEl ? linkEl.href : window.location.href);
+                        addResult(
+                          cleanText(titleEl.innerText),
+                          num,
+                          '₹' + Math.round(num).toLocaleString('en-IN'),
+                          mrpEl ? cleanText(mrpEl.innerText) : '',
+                          resolveImgUrl(imgEl),
+                          linkEl ? linkEl.href : window.location.href
+                        );
                       }
                     }
                   }
 
-                  // Universal smart DOM card scanner (Blinkit, Zepto, DMart, Licious, FreshToHome, Flipkart, Myntra, BigBasket, 1mg, etc.)
+                  // Universal smart DOM card scanner with image & MRP extraction
                   if (results.length === 0) {
                     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null, false);
                     var priceNodes = [];
@@ -561,28 +690,52 @@ jobs:
                       }
                     }
 
-                    for (var j = 0; j < priceNodes.length && results.length < 5; j++) {
+                    for (var j = 0; j < priceNodes.length && results.length < 4; j++) {
                       var pEl = priceNodes[j].el;
                       var match = priceNodes[j].text.match(priceRegex);
                       if (!match) continue;
                       var num = parseFloat(match[1].replace(/,/g, ''));
                       if (isNaN(num) || num < 5) continue;
 
-                      // Walk up to find a card container
                       var container = pEl;
                       var bestTitle = '';
+                      var bestImg = '';
+                      var bestMrp = '';
                       var bestHref = window.location.href;
+
                       for (var depth = 0; depth < 7 && container && container !== document.body; depth++) {
                         container = container.parentElement;
                         if (!container) break;
                         var rect = container.getBoundingClientRect();
-                        if (rect.height < 60 || rect.height > 620) continue;
+                        if (rect.height < 60 || rect.height > 660) continue;
+
+                        if (!bestImg) {
+                          bestImg = findBestImage(container);
+                        }
 
                         if (container.tagName === 'A' && container.href) {
                           bestHref = container.href;
                         } else {
                           var aTag = container.querySelector('a[href]');
                           if (aTag && aTag.href) bestHref = aTag.href;
+                        }
+
+                        // Look for struck-through MRP inside the card
+                        if (!bestMrp) {
+                          var mrpCands = container.querySelectorAll('del, s, span, div');
+                          for (var m = 0; m < mrpCands.length; m++) {
+                            var mt = cleanText(mrpCands[m].innerText);
+                            if (mt.length <= 16 && priceRegex.test(mt)) {
+                              var ms = window.getComputedStyle(mrpCands[m]);
+                              if (ms.textDecorationLine && ms.textDecorationLine.indexOf('line-through') !== -1) {
+                                var mm = mt.match(priceRegex);
+                                if (mm && parseFloat(mm[1].replace(/,/g, '')) > num) {
+                                  bestMrp = '₹' + Math.round(parseFloat(mm[1].replace(/,/g, ''))).toLocaleString('en-IN');
+                                  break;
+                                }
+                              }
+                            }
+                          }
                         }
 
                         var candidates = container.querySelectorAll('h1, h2, h3, h4, p, div, span');
@@ -603,11 +756,11 @@ jobs:
                             }
                           }
                         }
-                        if (bestTitle.length >= 8) break;
+                        if (bestTitle.length >= 8 && bestImg) break;
                       }
 
                       if (bestTitle.length >= 4) {
-                        addResult(bestTitle, num, '₹' + Math.round(num).toLocaleString('en-IN'), '', bestHref);
+                        addResult(bestTitle, num, '₹' + Math.round(num).toLocaleString('en-IN'), bestMrp, bestImg, bestHref);
                       }
                     }
                   }
@@ -688,7 +841,6 @@ jobs:
                                   request: WebResourceRequest?
                               ): Boolean {
                                   val url = request?.url?.toString() ?: return false
-                                  // Keep http/https inside WebView; block intent:// auto-hijacks
                                   return !(url.startsWith("http://") || url.startsWith("https://"))
                               }
 
@@ -705,11 +857,13 @@ jobs:
                   }
               }
 
-              fun loadSearch(store: StoreConfig, query: String) {
-                  val wv = getOrCreate(store)
-                  val url = store.buildSearchUrl(query)
+              fun loadSearch(store: StoreConfig, query: String, location: UserLocation, delayMs: Long = 0L) {
+                  val url = store.buildSearchUrl(query, location)
                   onStateUpdate(store.id, LoadStatus.LOADING, emptyList(), url)
-                  wv.loadUrl(url)
+                  mainHandler.postDelayed({
+                      val wv = getOrCreate(store)
+                      wv.loadUrl(url)
+                  }, delayMs)
               }
 
               fun triggerExtract(storeId: String) {
@@ -718,7 +872,7 @@ jobs:
               }
 
               private fun scheduleExtraction(webView: WebView, storeId: String) {
-                  val delays = listOf(1500L, 3500L, 6000L)
+                  val delays = listOf(1600L, 3800L, 6500L)
                   delays.forEach { delay ->
                       mainHandler.postDelayed({
                           if (webViews[storeId] === webView) {
@@ -726,6 +880,10 @@ jobs:
                           }
                       }, delay)
                   }
+              }
+
+              fun cancelPending() {
+                  mainHandler.removeCallbacksAndMessages(null)
               }
 
               fun destroyAll() {
@@ -755,6 +913,7 @@ jobs:
                                       price = o.optDouble("price", 0.0),
                                       priceDisplay = o.optString("priceDisplay", ""),
                                       mrpDisplay = o.optString("mrpDisplay", ""),
+                                      imageUrl = o.optString("imageUrl", ""),
                                       productUrl = o.optString("url", "")
                                   )
                               )
@@ -784,6 +943,7 @@ jobs:
           import android.widget.Toast
           import androidx.activity.ComponentActivity
           import androidx.activity.compose.setContent
+          import androidx.compose.animation.AnimatedVisibility
           import androidx.compose.foundation.background
           import androidx.compose.foundation.border
           import androidx.compose.foundation.clickable
@@ -794,6 +954,7 @@ jobs:
           import androidx.compose.foundation.rememberScrollState
           import androidx.compose.foundation.shape.CircleShape
           import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.text.BasicTextField
           import androidx.compose.foundation.text.KeyboardActions
           import androidx.compose.foundation.text.KeyboardOptions
           import androidx.compose.material.icons.Icons
@@ -806,16 +967,29 @@ jobs:
           import androidx.compose.ui.Modifier
           import androidx.compose.ui.draw.alpha
           import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Brush
           import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.SolidColor
+          import androidx.compose.ui.layout.ContentScale
           import androidx.compose.ui.platform.LocalContext
           import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+          import androidx.compose.ui.text.TextStyle
           import androidx.compose.ui.text.font.FontWeight
           import androidx.compose.ui.text.input.ImeAction
+          import androidx.compose.ui.text.style.TextDecoration
           import androidx.compose.ui.text.style.TextOverflow
           import androidx.compose.ui.unit.dp
           import androidx.compose.ui.unit.sp
           import androidx.compose.ui.viewinterop.AndroidView
           import androidx.compose.ui.zIndex
+          import coil.compose.AsyncImage
+
+          private val BrandTeal = Color(0xFF0D9488)
+          private val BrandTealDark = Color(0xFF0F766E)
+          private val BrandTealSoft = Color(0xFFCCFBF1)
+          private val CanvasBg = Color(0xFFF4F6F9)
+          private val InkDark = Color(0xFF0F172A)
+          private val InkMuted = Color(0xFF64748B)
 
           class MainActivity : ComponentActivity() {
               private lateinit var webViewPool: WebViewPool
@@ -836,10 +1010,12 @@ jobs:
                   setContent {
                       MaterialTheme(
                           colorScheme = lightColorScheme(
-                              primary = Color(0xFF0F766E),
+                              primary = BrandTeal,
                               onPrimary = Color.White,
-                              secondary = Color(0xFF0284C7),
-                              background = Color(0xFFF8FAFC),
+                              secondary = BrandTealDark,
+                              secondaryContainer = BrandTealSoft,
+                              onSecondaryContainer = BrandTealDark,
+                              background = CanvasBg,
                               surface = Color.White
                           )
                       ) {
@@ -857,7 +1033,6 @@ jobs:
               }
           }
 
-          @OptIn(ExperimentalMaterial3Api::class)
           @Composable
           fun PricePulseScreen(
               webViewPool: WebViewPool,
@@ -868,143 +1043,300 @@ jobs:
 
               var query by remember { mutableStateOf("") }
               var lastSearchedQuery by remember { mutableStateOf("") }
-              var selectedCategory by remember { mutableStateOf(StoreCategory.GROCERIES) }
+              var selectedCategory by remember { mutableStateOf(StoreCategory.ALL) }
               var selectedTabId by remember { mutableStateOf("compare") }
+              var sortMode by remember { mutableStateOf(SortMode.BEST_MATCH) }
+              var strictMatchOnly by remember { mutableStateOf(false) }
+
               var showSettings by remember { mutableStateOf(false) }
+              var showLocationDialog by remember { mutableStateOf(false) }
 
               var disabledIds by remember { mutableStateOf(StoreRegistry.loadDisabledIds(context)) }
               var customStores by remember { mutableStateOf(StoreRegistry.loadCustomStores(context)) }
+              var userLocation by remember { mutableStateOf(StoreRegistry.loadLocation(context)) }
+              var recentSearches by remember { mutableStateOf(StoreRegistry.loadRecentSearches(context)) }
 
               val allStores = remember(customStores) { StoreRegistry.builtInStores + customStores }
-              val activeStores = remember(allStores, selectedCategory, disabledIds) {
-                  allStores.filter { selectedCategory in it.categories && it.id !in disabledIds }
+              val enabledStores = remember(allStores, disabledIds) {
+                  allStores.filter { it.id !in disabledIds }
+              }
+              val activeStores = remember(enabledStores, selectedCategory) {
+                  if (selectedCategory == StoreCategory.ALL) {
+                      enabledStores
+                  } else {
+                      enabledStores.filter { selectedCategory in it.categories }
+                  }
               }
 
-              fun runSearch() {
-                  val q = query.trim()
+              fun runSearch(overrideQuery: String? = null) {
+                  val q = (overrideQuery ?: query).trim()
                   if (q.isEmpty()) return
+                  query = q
                   keyboard?.hide()
                   lastSearchedQuery = q
                   selectedTabId = "compare"
-                  activeStores.forEach { store ->
-                      webViewPool.loadSearch(store, q)
+                  recentSearches = StoreRegistry.saveRecentSearch(context, q)
+                  webViewPool.cancelPending()
+
+                  // Load in smooth waves of 5 so all stores sync without UI stutter
+                  activeStores.forEachIndexed { idx, store ->
+                      val waveDelay = (idx / 5) * 450L
+                      webViewPool.loadSearch(store, q, userLocation, delayMs = waveDelay)
                   }
               }
 
               Scaffold(
-                  containerColor = MaterialTheme.colorScheme.background,
+                  containerColor = CanvasBg,
                   topBar = {
-                      Column(
-                          modifier = Modifier
-                              .fillMaxWidth()
-                              .background(Color.White)
-                              .statusBarsPadding()
-                              .padding(horizontal = 12.dp, vertical = 8.dp)
+                      Surface(
+                          color = Color.White,
+                          shadowElevation = 2.dp
                       ) {
-                          // Search Row
-                          Row(
-                              verticalAlignment = Alignment.CenterVertically,
-                              modifier = Modifier.fillMaxWidth()
+                          Column(
+                              modifier = Modifier
+                                  .fillMaxWidth()
+                                  .statusBarsPadding()
+                                  .padding(horizontal = 14.dp, vertical = 10.dp)
                           ) {
-                              OutlinedTextField(
-                                  value = query,
-                                  onValueChange = { query = it },
-                                  placeholder = { Text("Search item (e.g. Amul Butter 500g)", fontSize = 14.sp) },
-                                  singleLine = true,
-                                  leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                                  trailingIcon = {
-                                      if (query.isNotEmpty()) {
-                                          IconButton(onClick = { query = "" }) {
-                                              Icon(Icons.Default.Clear, contentDescription = "Clear")
-                                          }
-                                      }
-                                  },
-                                  keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                  keyboardActions = KeyboardActions(onSearch = { runSearch() }),
-                                  shape = RoundedCornerShape(24.dp),
-                                  modifier = Modifier.weight(1f),
-                                  colors = OutlinedTextFieldDefaults.colors(
-                                      focusedContainerColor = Color(0xFFF1F5F9),
-                                      unfocusedContainerColor = Color(0xFFF1F5F9),
-                                      focusedBorderColor = Color(0xFF0F766E),
-                                      unfocusedBorderColor = Color.Transparent
-                                  )
-                              )
-                              Spacer(Modifier.width(6.dp))
-                              FilledIconButton(
-                                  onClick = { runSearch() },
-                                  colors = IconButtonDefaults.filledIconButtonColors(
-                                      containerColor = Color(0xFF0F766E)
-                                  )
+                              // Top Brand + Location + Store Count Bar
+                              Row(
+                                  verticalAlignment = Alignment.CenterVertically,
+                                  horizontalArrangement = Arrangement.SpaceBetween,
+                                  modifier = Modifier.fillMaxWidth()
                               ) {
-                                  Icon(Icons.Default.Search, contentDescription = "Search", tint = Color.White)
-                              }
-                              IconButton(onClick = { showSettings = true }) {
-                                  Icon(Icons.Default.Tune, contentDescription = "Store Toggles")
-                              }
-                          }
-
-                          Spacer(Modifier.height(8.dp))
-
-                          // Category Pills
-                          Row(
-                              modifier = Modifier
-                                  .fillMaxWidth()
-                                  .horizontalScroll(rememberScrollState()),
-                              horizontalArrangement = Arrangement.spacedBy(8.dp)
-                          ) {
-                              StoreCategory.entries.forEach { cat ->
-                                  val isSelected = cat == selectedCategory
-                                  FilterChip(
-                                      selected = isSelected,
-                                      onClick = {
-                                          selectedCategory = cat
-                                          selectedTabId = "compare"
-                                      },
-                                      label = { Text(cat.label, fontSize = 13.sp) },
-                                      colors = FilterChipDefaults.filterChipColors(
-                                          selectedContainerColor = Color(0xFF0F766E),
-                                          selectedLabelColor = Color.White
+                                  Row(verticalAlignment = Alignment.CenterVertically) {
+                                      Box(
+                                          modifier = Modifier
+                                              .size(30.dp)
+                                              .clip(RoundedCornerShape(10.dp))
+                                              .background(
+                                                  Brush.linearGradient(
+                                                      listOf(BrandTeal, Color(0xFF0284C7))
+                                                  )
+                                              ),
+                                          contentAlignment = Alignment.Center
+                                      ) {
+                                          Icon(
+                                              Icons.Default.Bolt,
+                                              contentDescription = null,
+                                              tint = Color.White,
+                                              modifier = Modifier.size(18.dp)
+                                          )
+                                      }
+                                      Spacer(Modifier.width(8.dp))
+                                      Text(
+                                          "PricePulse",
+                                          fontWeight = FontWeight.Bold,
+                                          fontSize = 18.sp,
+                                          color = InkDark
                                       )
-                                  )
-                              }
-                          }
-
-                          Spacer(Modifier.height(6.dp))
-
-                          // Platform Sub-Tabs (Compare + Active Stores)
-                          Row(
-                              modifier = Modifier
-                                  .fillMaxWidth()
-                                  .horizontalScroll(rememberScrollState()),
-                              horizontalArrangement = Arrangement.spacedBy(6.dp)
-                          ) {
-                              TabChip(
-                                  label = "Compare",
-                                  selected = selectedTabId == "compare",
-                                  dotColor = Color(0xFF0F766E),
-                                  onClick = { selectedTabId = "compare" }
-                              )
-                              activeStores.forEach { store ->
-                                  val st = searchStates[store.id]
-                                  val dot = when {
-                                      st?.status == LoadStatus.LOADING -> Color(0xFFF59E0B)
-                                      (st?.items?.size ?: 0) > 0 -> Color(0xFF16A34A)
-                                      st?.status == LoadStatus.DONE -> Color(0xFF94A3B8)
-                                      else -> Color(store.accentHex)
                                   }
-                                  val countSuffix = if ((st?.items?.size ?: 0) > 0) " (${st?.items?.size})" else ""
-                                  TabChip(
-                                      label = store.name + countSuffix,
-                                      selected = selectedTabId == store.id,
-                                      dotColor = dot,
-                                      onClick = {
-                                          selectedTabId = store.id
-                                          if (lastSearchedQuery.isNotEmpty() && st == null) {
-                                              webViewPool.loadSearch(store, lastSearchedQuery)
+
+                                  Row(
+                                      verticalAlignment = Alignment.CenterVertically,
+                                      horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                  ) {
+                                      // Interactive Location Pill
+                                      Row(
+                                          verticalAlignment = Alignment.CenterVertically,
+                                          modifier = Modifier
+                                              .clip(RoundedCornerShape(20.dp))
+                                              .background(Color(0xFFF1F5F9))
+                                              .clickable { showLocationDialog = true }
+                                              .padding(horizontal = 10.dp, vertical = 6.dp)
+                                      ) {
+                                          Icon(
+                                              Icons.Default.LocationOn,
+                                              contentDescription = "Location",
+                                              tint = BrandTeal,
+                                              modifier = Modifier.size(15.dp)
+                                          )
+                                          Spacer(Modifier.width(4.dp))
+                                          Text(
+                                              text = "${userLocation.city} ${userLocation.pincode}".trim(),
+                                              fontSize = 12.sp,
+                                              fontWeight = FontWeight.Medium,
+                                              color = InkDark,
+                                              maxLines = 1,
+                                              overflow = TextOverflow.Ellipsis
+                                          )
+                                      }
+
+                                      // Store Toggles Pill
+                                      Row(
+                                          verticalAlignment = Alignment.CenterVertically,
+                                          modifier = Modifier
+                                              .clip(RoundedCornerShape(20.dp))
+                                              .background(BrandTealSoft)
+                                              .clickable { showSettings = true }
+                                              .padding(horizontal = 10.dp, vertical = 6.dp)
+                                      ) {
+                                          Icon(
+                                              Icons.Default.Tune,
+                                              contentDescription = "Stores",
+                                              tint = BrandTealDark,
+                                              modifier = Modifier.size(15.dp)
+                                          )
+                                          Spacer(Modifier.width(4.dp))
+                                          Text(
+                                              text = "${activeStores.size}",
+                                              fontSize = 12.sp,
+                                              fontWeight = FontWeight.Bold,
+                                              color = BrandTealDark
+                                          )
+                                      }
+                                  }
+                              }
+
+                              Spacer(Modifier.height(10.dp))
+
+                              // Sleek Unified Search Pill (no duplicate icons or heavy borders)
+                              Surface(
+                                  shape = RoundedCornerShape(28.dp),
+                                  color = Color(0xFFF1F5F9),
+                                  modifier = Modifier
+                                      .fillMaxWidth()
+                                      .height(48.dp)
+                              ) {
+                                  Row(
+                                      verticalAlignment = Alignment.CenterVertically,
+                                      modifier = Modifier.padding(start = 14.dp, end = 6.dp)
+                                  ) {
+                                      Icon(
+                                          Icons.Default.Search,
+                                          contentDescription = null,
+                                          tint = InkMuted,
+                                          modifier = Modifier.size(20.dp)
+                                      )
+                                      Spacer(Modifier.width(10.dp))
+                                      Box(
+                                          modifier = Modifier.weight(1f),
+                                          contentAlignment = Alignment.CenterStart
+                                      ) {
+                                          if (query.isEmpty()) {
+                                              Text(
+                                                  "Search any product across all stores...",
+                                                  color = InkMuted,
+                                                  fontSize = 14.sp,
+                                                  maxLines = 1,
+                                                  overflow = TextOverflow.Ellipsis
+                                              )
+                                          }
+                                          BasicTextField(
+                                              value = query,
+                                              onValueChange = { query = it },
+                                              singleLine = true,
+                                              textStyle = TextStyle(
+                                                  color = InkDark,
+                                                  fontSize = 15.sp,
+                                                  fontWeight = FontWeight.Medium
+                                              ),
+                                              cursorBrush = SolidColor(BrandTeal),
+                                              keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                              keyboardActions = KeyboardActions(onSearch = { runSearch() }),
+                                              modifier = Modifier.fillMaxWidth()
+                                          )
+                                      }
+                                      if (query.isNotEmpty()) {
+                                          IconButton(
+                                              onClick = { query = "" },
+                                              modifier = Modifier.size(32.dp)
+                                          ) {
+                                              Icon(
+                                                  Icons.Default.Close,
+                                                  contentDescription = "Clear",
+                                                  tint = InkMuted,
+                                                  modifier = Modifier.size(18.dp)
+                                              )
                                           }
                                       }
+                                      Box(
+                                          modifier = Modifier
+                                              .clip(RoundedCornerShape(22.dp))
+                                              .background(BrandTeal)
+                                              .clickable { runSearch() }
+                                              .padding(horizontal = 16.dp, vertical = 8.dp)
+                                      ) {
+                                          Text(
+                                              "Compare",
+                                              color = Color.White,
+                                              fontSize = 13.sp,
+                                              fontWeight = FontWeight.SemiBold
+                                          )
+                                      }
+                                  }
+                              }
+
+                              Spacer(Modifier.height(10.dp))
+
+                              // Optional Category Filter Strip (ALL selected by default)
+                              Row(
+                                  modifier = Modifier
+                                      .fillMaxWidth()
+                                      .horizontalScroll(rememberScrollState()),
+                                  horizontalArrangement = Arrangement.spacedBy(6.dp)
+                              ) {
+                                  StoreCategory.entries.forEach { cat ->
+                                      val isSelected = cat == selectedCategory
+                                      val bg = if (isSelected) InkDark else Color(0xFFF1F5F9)
+                                      val fg = if (isSelected) Color.White else Color(0xFF475569)
+                                      Box(
+                                          modifier = Modifier
+                                              .clip(RoundedCornerShape(16.dp))
+                                              .background(bg)
+                                              .clickable {
+                                                  selectedCategory = cat
+                                                  selectedTabId = "compare"
+                                              }
+                                              .padding(horizontal = 12.dp, vertical = 6.dp)
+                                      ) {
+                                          Text(
+                                              text = cat.label,
+                                              fontSize = 12.sp,
+                                              fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                              color = fg
+                                          )
+                                      }
+                                  }
+                              }
+
+                              Spacer(Modifier.height(8.dp))
+
+                              // Platform Live Tabs (Compare + Individual Store WebViews)
+                              Row(
+                                  modifier = Modifier
+                                      .fillMaxWidth()
+                                      .horizontalScroll(rememberScrollState()),
+                                  horizontalArrangement = Arrangement.spacedBy(6.dp)
+                              ) {
+                                  val totalMatches = activeStores.sumOf { searchStates[it.id]?.items?.size ?: 0 }
+                                  TabChip(
+                                      label = if (totalMatches > 0) "All Rates ($totalMatches)" else "All Rates",
+                                      selected = selectedTabId == "compare",
+                                      dotColor = BrandTeal,
+                                      onClick = { selectedTabId = "compare" }
                                   )
+                                  activeStores.forEach { store ->
+                                      val st = searchStates[store.id]
+                                      val count = st?.items?.size ?: 0
+                                      val dot = when {
+                                          st?.status == LoadStatus.LOADING -> Color(0xFFF59E0B)
+                                          count > 0 -> Color(0xFF16A34A)
+                                          st?.status == LoadStatus.DONE -> Color(0xFFCBD5E1)
+                                          else -> Color(store.accentHex)
+                                      }
+                                      TabChip(
+                                          label = if (count > 0) "${store.name} ($count)" else store.name,
+                                          selected = selectedTabId == store.id,
+                                          dotColor = dot,
+                                          onClick = {
+                                              selectedTabId = store.id
+                                              if (lastSearchedQuery.isNotEmpty() && st == null) {
+                                                  webViewPool.loadSearch(store, lastSearchedQuery, userLocation)
+                                              }
+                                          }
+                                      )
+                                  }
                               }
                           }
                       }
@@ -1015,7 +1347,7 @@ jobs:
                           .fillMaxSize()
                           .padding(padding)
                   ) {
-                      // Keep active category WebViews attached at full size so SPAs render & extract in background
+                      // Attach active category WebViews at full size so SPAs render & extract in background
                       activeStores.forEach { store ->
                           val isVisible = selectedTabId == store.id
                           key(store.id) {
@@ -1048,12 +1380,12 @@ jobs:
                                           },
                                           onRescan = {
                                               webViewPool.triggerExtract(store.id)
-                                              Toast.makeText(context, "Scanning ${store.name} prices...", Toast.LENGTH_SHORT).show()
+                                              Toast.makeText(context, "Scanning ${store.name}...", Toast.LENGTH_SHORT).show()
                                           },
                                           onOpenApp = {
                                               val url = searchStates[store.id]?.currentUrl
                                                   ?.takeIf { it.isNotBlank() }
-                                                  ?: store.buildSearchUrl(lastSearchedQuery.ifBlank { query })
+                                                  ?: store.buildSearchUrl(lastSearchedQuery.ifBlank { query }, userLocation)
                                               openExternalStore(context, store, url)
                                           },
                                           modifier = Modifier
@@ -1071,12 +1403,18 @@ jobs:
                               activeStores = activeStores,
                               searchStates = searchStates,
                               lastSearchedQuery = lastSearchedQuery,
+                              sortMode = sortMode,
+                              onSortChange = { sortMode = it },
+                              strictMatchOnly = strictMatchOnly,
+                              onToggleStrict = { strictMatchOnly = !strictMatchOnly },
+                              recentSearches = recentSearches,
+                              onQuickSearch = { runSearch(it) },
                               onViewStoreTab = { storeId -> selectedTabId = storeId },
                               onOpenExternal = { store, url -> openExternalStore(context, store, url) },
                               modifier = Modifier
                                   .fillMaxSize()
                                   .zIndex(3f)
-                                  .background(MaterialTheme.colorScheme.background)
+                                  .background(CanvasBg)
                           )
                       }
                   }
@@ -1107,6 +1445,27 @@ jobs:
                       onDismiss = { showSettings = false }
                   )
               }
+
+              if (showLocationDialog) {
+                  LocationSetupDialog(
+                      location = userLocation,
+                      locationStores = enabledStores.filter { it.needsLocationPin },
+                      onSave = { newLoc ->
+                          userLocation = newLoc
+                          StoreRegistry.saveLocation(context, newLoc)
+                          showLocationDialog = false
+                      },
+                      onOpenStorePin = { store ->
+                          showLocationDialog = false
+                          selectedTabId = store.id
+                          val wv = webViewPool.getOrCreate(store)
+                          if (wv.url.isNullOrBlank()) {
+                              wv.loadUrl(store.buildSearchUrl("milk", userLocation))
+                          }
+                      },
+                      onDismiss = { showLocationDialog = false }
+                  )
+              }
           }
 
           @Composable
@@ -1116,8 +1475,8 @@ jobs:
               dotColor: Color,
               onClick: () -> Unit
           ) {
-              val bg = if (selected) Color(0xFF0F766E).copy(alpha = 0.14f) else Color(0xFFF1F5F9)
-              val borderColor = if (selected) Color(0xFF0F766E) else Color.Transparent
+              val bg = if (selected) BrandTealSoft else Color(0xFFF8FAFC)
+              val borderColor = if (selected) BrandTeal else Color(0xFFE2E8F0)
               Row(
                   verticalAlignment = Alignment.CenterVertically,
                   modifier = Modifier
@@ -1125,20 +1484,20 @@ jobs:
                       .background(bg)
                       .border(1.dp, borderColor, RoundedCornerShape(18.dp))
                       .clickable(onClick = onClick)
-                      .padding(horizontal = 12.dp, vertical = 7.dp)
+                      .padding(horizontal = 11.dp, vertical = 6.dp)
               ) {
                   Box(
                       modifier = Modifier
-                          .size(8.dp)
+                          .size(7.dp)
                           .clip(CircleShape)
                           .background(dotColor)
                   )
                   Spacer(Modifier.width(6.dp))
                   Text(
                       text = label,
-                      fontSize = 13.sp,
-                      fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                      color = if (selected) Color(0xFF0F766E) else Color(0xFF334155)
+                      fontSize = 12.sp,
+                      fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                      color = if (selected) BrandTealDark else Color(0xFF334155)
                   )
               }
           }
@@ -1148,6 +1507,12 @@ jobs:
               activeStores: List<StoreConfig>,
               searchStates: Map<String, StoreSearchState>,
               lastSearchedQuery: String,
+              sortMode: SortMode,
+              onSortChange: (SortMode) -> Unit,
+              strictMatchOnly: Boolean,
+              onToggleStrict: () -> Unit,
+              recentSearches: List<String>,
+              onQuickSearch: (String) -> Unit,
               onViewStoreTab: (String) -> Unit,
               onOpenExternal: (StoreConfig, String) -> Unit,
               modifier: Modifier = Modifier
@@ -1155,42 +1520,137 @@ jobs:
               val activeIds = remember(activeStores) { activeStores.map { it.id }.toSet() }
               val storeMap = remember(activeStores) { activeStores.associateBy { it.id } }
 
-              val allExtracted = activeIds
-                  .flatMap { id -> searchStates[id]?.items ?: emptyList() }
-                  .sortedBy { it.price }
-
-              val loadingCount = activeIds.count { searchStates[it]?.status == LoadStatus.LOADING }
-              val doneCount = activeIds.count { searchStates[it]?.status == LoadStatus.DONE }
-
               if (lastSearchedQuery.isBlank()) {
-                  Box(modifier = modifier, contentAlignment = Alignment.Center) {
-                      Column(
-                          horizontalAlignment = Alignment.CenterHorizontally,
-                          modifier = Modifier.padding(28.dp)
-                      ) {
-                          Icon(
-                              Icons.Default.ShoppingCart,
-                              contentDescription = null,
-                              tint = Color(0xFF0F766E),
-                              modifier = Modifier.size(52.dp)
-                          )
-                          Spacer(Modifier.height(12.dp))
-                          Text(
-                              "Search across ${activeStores.size} platforms at once",
-                              fontWeight = FontWeight.SemiBold,
-                              fontSize = 17.sp,
-                              color = Color(0xFF0F172A)
-                          )
-                          Spacer(Modifier.height(6.dp))
-                          Text(
-                              "Tip: Tap Blinkit, Zepto, DMart, or Licious once to set your delivery pincode. It stays saved for future searches.",
-                              fontSize = 13.sp,
-                              color = Color(0xFF64748B)
-                          )
+                  val trending = listOf(
+                      "Deconstruct Sunscreen",
+                      "Amul Butter 500g",
+                      "Chicken Breast 500g",
+                      "Dolo 650",
+                      "Sony WH-1000XM5",
+                      "Basmati Rice 5kg"
+                  )
+                  LazyColumn(
+                      modifier = modifier,
+                      contentPadding = PaddingValues(18.dp),
+                      verticalArrangement = Arrangement.spacedBy(16.dp)
+                  ) {
+                      item {
+                          Surface(
+                              shape = RoundedCornerShape(20.dp),
+                              color = Color.White,
+                              shadowElevation = 1.dp,
+                              modifier = Modifier.fillMaxWidth()
+                          ) {
+                              Column(Modifier.padding(18.dp)) {
+                                  Text(
+                                      "Compare ${activeStores.size} platforms in one search",
+                                      fontWeight = FontWeight.Bold,
+                                      fontSize = 18.sp,
+                                      color = InkDark
+                                  )
+                                  Spacer(Modifier.height(6.dp))
+                                  Text(
+                                      "Groceries, Meat & Fresh, Shopping, Pharmacy, and Food are all searched together by default.",
+                                      fontSize = 13.sp,
+                                      color = InkMuted,
+                                      lineHeight = 19.sp
+                                  )
+                              }
+                          }
+                      }
+
+                      if (recentSearches.isNotEmpty()) {
+                          item {
+                              Text("Recent Searches", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = InkDark)
+                              Spacer(Modifier.height(8.dp))
+                              Row(
+                                  modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                              ) {
+                                  recentSearches.forEach { term ->
+                                      AssistChip(
+                                          onClick = { onQuickSearch(term) },
+                                          leadingIcon = {
+                                              Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                                          },
+                                          label = { Text(term, fontSize = 13.sp) }
+                                      )
+                                  }
+                              }
+                          }
+                      }
+
+                      item {
+                          Text("Try a Quick Search", fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = InkDark)
+                          Spacer(Modifier.height(8.dp))
+                          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                              trending.chunked(2).forEach { rowItems ->
+                                  Row(
+                                      modifier = Modifier.fillMaxWidth(),
+                                      horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                  ) {
+                                      rowItems.forEach { sample ->
+                                          Surface(
+                                              shape = RoundedCornerShape(14.dp),
+                                              color = Color.White,
+                                              shadowElevation = 1.dp,
+                                              modifier = Modifier
+                                                  .weight(1f)
+                                                  .clickable { onQuickSearch(sample) }
+                                          ) {
+                                              Row(
+                                                  verticalAlignment = Alignment.CenterVertically,
+                                                  modifier = Modifier.padding(12.dp)
+                                              ) {
+                                                  Icon(
+                                                      Icons.Default.TrendingUp,
+                                                      contentDescription = null,
+                                                      tint = BrandTeal,
+                                                      modifier = Modifier.size(16.dp)
+                                                  )
+                                                  Spacer(Modifier.width(8.dp))
+                                                  Text(
+                                                      sample,
+                                                      fontSize = 13.sp,
+                                                      fontWeight = FontWeight.Medium,
+                                                      color = InkDark,
+                                                      maxLines = 1,
+                                                      overflow = TextOverflow.Ellipsis
+                                                  )
+                                              }
+                                          }
+                                      }
+                                  }
+                              }
+                          }
                       }
                   }
                   return
               }
+
+              val rawItems = activeIds.flatMap { id -> searchStates[id]?.items ?: emptyList() }
+              val filteredItems = if (strictMatchOnly) {
+                  val matched = rawItems.filter { it.relevanceScore(lastSearchedQuery) > 0 }
+                  matched.ifEmpty { rawItems }
+              } else {
+                  rawItems
+              }
+
+              val sortedItems = when (sortMode) {
+                  SortMode.LOWEST_PRICE -> filteredItems.sortedBy { it.price }
+                  SortMode.BEST_MATCH -> filteredItems.sortedWith(
+                      compareByDescending<ExtractedItem> { it.relevanceScore(lastSearchedQuery) }
+                          .thenBy { it.price }
+                  )
+                  SortMode.BY_STORE -> filteredItems.sortedWith(
+                      compareBy<ExtractedItem> { it.storeName }.thenBy { it.price }
+                  )
+              }
+
+              val cheapestPrice = sortedItems.minOfOrNull { it.price }
+              val loadingCount = activeIds.count { searchStates[it]?.status == LoadStatus.LOADING }
+              val doneCount = activeIds.count { searchStates[it]?.status == LoadStatus.DONE }
+              val progress = if (activeStores.isEmpty()) 1f else doneCount.toFloat() / activeStores.size.toFloat()
 
               LazyColumn(
                   modifier = modifier,
@@ -1198,132 +1658,252 @@ jobs:
                   verticalArrangement = Arrangement.spacedBy(10.dp)
               ) {
                   item {
-                      Row(
-                          verticalAlignment = Alignment.CenterVertically,
-                          modifier = Modifier.fillMaxWidth()
-                      ) {
-                          if (loadingCount > 0) {
-                              CircularProgressIndicator(
-                                  modifier = Modifier.size(16.dp),
-                                  strokeWidth = 2.dp
+                      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                          Row(
+                              verticalAlignment = Alignment.CenterVertically,
+                              horizontalArrangement = Arrangement.SpaceBetween,
+                              modifier = Modifier.fillMaxWidth()
+                          ) {
+                              Text(
+                                  text = "$doneCount / ${activeStores.size} stores synced · ${sortedItems.size} offers",
+                                  fontSize = 12.sp,
+                                  fontWeight = FontWeight.Medium,
+                                  color = InkMuted
                               )
-                              Spacer(Modifier.width(8.dp))
+                              if (loadingCount > 0) {
+                                  Text(
+                                      "Scanning...",
+                                      fontSize = 12.sp,
+                                      fontWeight = FontWeight.SemiBold,
+                                      color = BrandTeal
+                                  )
+                              }
                           }
-                          Text(
-                              text = "$doneCount of ${activeStores.size} stores synced · Sorted by lowest price",
-                              fontSize = 12.sp,
-                              color = Color(0xFF475569)
-                          )
+
+                          AnimatedVisibility(visible = loadingCount > 0) {
+                              LinearProgressIndicator(
+                                  progress = { progress.coerceIn(0.08f, 1f) },
+                                  color = BrandTeal,
+                                  trackColor = Color(0xFFE2E8F0),
+                                  modifier = Modifier
+                                      .fillMaxWidth()
+                                      .height(4.dp)
+                                      .clip(RoundedCornerShape(4.dp))
+                              )
+                          }
+
+                          // Interactive Sort & Match Filter Bar
+                          Row(
+                              modifier = Modifier
+                                  .fillMaxWidth()
+                                  .horizontalScroll(rememberScrollState()),
+                              horizontalArrangement = Arrangement.spacedBy(6.dp)
+                          ) {
+                              SortMode.entries.forEach { mode ->
+                                  FilterChip(
+                                      selected = sortMode == mode,
+                                      onClick = { onSortChange(mode) },
+                                      label = { Text(mode.label, fontSize = 12.sp) },
+                                      colors = FilterChipDefaults.filterChipColors(
+                                          selectedContainerColor = BrandTealSoft,
+                                          selectedLabelColor = BrandTealDark
+                                      )
+                                  )
+                              }
+                              FilterChip(
+                                  selected = strictMatchOnly,
+                                  onClick = onToggleStrict,
+                                  leadingIcon = {
+                                      Icon(
+                                          Icons.Default.FilterAlt,
+                                          contentDescription = null,
+                                          modifier = Modifier.size(15.dp)
+                                      )
+                                  },
+                                  label = { Text("Exact Match", fontSize = 12.sp) },
+                                  colors = FilterChipDefaults.filterChipColors(
+                                      selectedContainerColor = Color(0xFFDBEAFE),
+                                      selectedLabelColor = Color(0xFF1D4ED8)
+                                  )
+                              )
+                          }
                       }
                   }
 
-                  if (allExtracted.isEmpty() && loadingCount == 0) {
+                  if (sortedItems.isEmpty() && loadingCount == 0) {
                       item {
-                          Card(
-                              colors = CardDefaults.cardColors(containerColor = Color.White),
-                              shape = RoundedCornerShape(14.dp)
+                          Surface(
+                              color = Color.White,
+                              shape = RoundedCornerShape(16.dp),
+                              shadowElevation = 1.dp,
+                              modifier = Modifier.fillMaxWidth()
                           ) {
                               Column(Modifier.padding(16.dp)) {
-                                  Text(
-                                      "No prices auto-extracted yet",
-                                      fontWeight = FontWeight.SemiBold,
-                                      fontSize = 15.sp
-                                  )
+                                  Text("No prices extracted yet", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                                   Spacer(Modifier.height(4.dp))
                                   Text(
-                                      "Some stores need a one-time delivery location or login inside their tab. Tap any store tab above to view it live and hit Re-scan.",
+                                      "Tap any store tab above to check results live or set your delivery pincode once, then tap Re-scan.",
                                       fontSize = 13.sp,
-                                      color = Color(0xFF64748B)
+                                      color = InkMuted
                                   )
                               }
                           }
                       }
                   }
 
-                  itemsIndexed(allExtracted) { index, item ->
+                  itemsIndexed(sortedItems) { _, item ->
                       val store = storeMap[item.storeId]
-                      Card(
-                          colors = CardDefaults.cardColors(containerColor = Color.White),
-                          elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                          shape = RoundedCornerShape(14.dp),
-                          modifier = Modifier.fillMaxWidth()
+                      val isCheapest = cheapestPrice != null && item.price == cheapestPrice
+
+                      Surface(
+                          color = Color.White,
+                          shadowElevation = 1.dp,
+                          shape = RoundedCornerShape(16.dp),
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .clickable { onViewStoreTab(item.storeId) }
                       ) {
-                          Column(Modifier.padding(14.dp)) {
-                              Row(
-                                  verticalAlignment = Alignment.CenterVertically,
-                                  horizontalArrangement = Arrangement.SpaceBetween,
-                                  modifier = Modifier.fillMaxWidth()
+                          Row(
+                              modifier = Modifier.padding(12.dp),
+                              verticalAlignment = Alignment.Top
+                          ) {
+                              // Product Image Thumbnail
+                              Box(
+                                  modifier = Modifier
+                                      .size(84.dp)
+                                      .clip(RoundedCornerShape(12.dp))
+                                      .background(Color(0xFFF8FAFC))
+                                      .border(1.dp, Color(0xFFE2E8F0), RoundedCornerShape(12.dp)),
+                                  contentAlignment = Alignment.Center
                               ) {
-                                  Row(verticalAlignment = Alignment.CenterVertically) {
-                                      Box(
+                                  if (item.imageUrl.isNotBlank()) {
+                                      AsyncImage(
+                                          model = item.imageUrl,
+                                          contentDescription = item.title,
+                                          contentScale = ContentScale.Fit,
                                           modifier = Modifier
-                                              .clip(RoundedCornerShape(8.dp))
-                                              .background(Color(item.accentHex))
-                                              .padding(horizontal = 8.dp, vertical = 3.dp)
+                                              .fillMaxSize()
+                                              .padding(4.dp)
+                                      )
+                                  } else {
+                                      Icon(
+                                          Icons.Default.ShoppingBag,
+                                          contentDescription = null,
+                                          tint = Color(0xFFCBD5E1),
+                                          modifier = Modifier.size(30.dp)
+                                      )
+                                  }
+                              }
+
+                              Spacer(Modifier.width(12.dp))
+
+                              Column(modifier = Modifier.weight(1f)) {
+                                  Row(
+                                      verticalAlignment = Alignment.CenterVertically,
+                                      horizontalArrangement = Arrangement.SpaceBetween,
+                                      modifier = Modifier.fillMaxWidth()
+                                  ) {
+                                      Row(
+                                          verticalAlignment = Alignment.CenterVertically,
+                                          horizontalArrangement = Arrangement.spacedBy(6.dp)
                                       ) {
-                                          Text(
-                                              item.storeName,
-                                              color = Color.White,
-                                              fontSize = 11.sp,
-                                              fontWeight = FontWeight.SemiBold
-                                          )
-                                      }
-                                      if (index == 0) {
-                                          Spacer(Modifier.width(8.dp))
                                           Box(
                                               modifier = Modifier
-                                                  .clip(RoundedCornerShape(8.dp))
-                                                  .background(Color(0xFFDCFCE7))
-                                                  .padding(horizontal = 8.dp, vertical = 3.dp)
+                                                  .clip(RoundedCornerShape(6.dp))
+                                                  .background(Color(item.accentHex))
+                                                  .padding(horizontal = 7.dp, vertical = 2.dp)
                                           ) {
                                               Text(
-                                                  "Lowest Price",
-                                                  color = Color(0xFF15803D),
-                                                  fontSize = 11.sp,
+                                                  item.storeName,
+                                                  color = Color.White,
+                                                  fontSize = 10.sp,
                                                   fontWeight = FontWeight.SemiBold
+                                              )
+                                          }
+                                          if (isCheapest) {
+                                              Box(
+                                                  modifier = Modifier
+                                                      .clip(RoundedCornerShape(6.dp))
+                                                      .background(Color(0xFFDCFCE7))
+                                                      .padding(horizontal = 7.dp, vertical = 2.dp)
+                                              ) {
+                                                  Text(
+                                                      "Lowest",
+                                                      color = Color(0xFF15803D),
+                                                      fontSize = 10.sp,
+                                                      fontWeight = FontWeight.Bold
+                                                  )
+                                              }
+                                          }
+                                      }
+
+                                      Column(horizontalAlignment = Alignment.End) {
+                                          Text(
+                                              item.priceDisplay,
+                                              fontSize = 18.sp,
+                                              fontWeight = FontWeight.Bold,
+                                              color = InkDark
+                                          )
+                                          if (item.mrpDisplay.isNotBlank()) {
+                                              Text(
+                                                  item.mrpDisplay,
+                                                  fontSize = 11.sp,
+                                                  color = InkMuted,
+                                                  textDecoration = TextDecoration.LineThrough
                                               )
                                           }
                                       }
                                   }
+
+                                  Spacer(Modifier.height(4.dp))
                                   Text(
-                                      item.priceDisplay,
-                                      fontSize = 20.sp,
-                                      fontWeight = FontWeight.Bold,
-                                      color = Color(0xFF0F172A)
+                                      item.title,
+                                      fontSize = 13.sp,
+                                      lineHeight = 18.sp,
+                                      color = Color(0xFF1E293B),
+                                      maxLines = 2,
+                                      overflow = TextOverflow.Ellipsis
                                   )
-                              }
 
-                              Spacer(Modifier.height(8.dp))
-                              Text(
-                                  item.title,
-                                  fontSize = 14.sp,
-                                  color = Color(0xFF1E293B),
-                                  maxLines = 2,
-                                  overflow = TextOverflow.Ellipsis
-                              )
-
-                              Spacer(Modifier.height(10.dp))
-                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                  FilledTonalButton(
-                                      onClick = { onViewStoreTab(item.storeId) },
-                                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                      modifier = Modifier.height(34.dp)
-                                  ) {
-                                      Text("View Tab", fontSize = 12.sp)
-                                  }
-                                  if (store != null) {
-                                      OutlinedButton(
-                                          onClick = { onOpenExternal(store, item.productUrl) },
-                                          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                          modifier = Modifier.height(34.dp)
+                                  Spacer(Modifier.height(8.dp))
+                                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                      Box(
+                                          modifier = Modifier
+                                              .clip(RoundedCornerShape(10.dp))
+                                              .background(BrandTealSoft)
+                                              .clickable { onViewStoreTab(item.storeId) }
+                                              .padding(horizontal = 10.dp, vertical = 5.dp)
                                       ) {
-                                          Text("Open App", fontSize = 12.sp)
-                                          Spacer(Modifier.width(4.dp))
-                                          Icon(
-                                              Icons.AutoMirrored.Filled.OpenInNew,
-                                              contentDescription = null,
-                                              modifier = Modifier.size(14.dp)
+                                          Text(
+                                              "View Tab",
+                                              fontSize = 11.sp,
+                                              fontWeight = FontWeight.SemiBold,
+                                              color = BrandTealDark
                                           )
+                                      }
+                                      if (store != null) {
+                                          Row(
+                                              verticalAlignment = Alignment.CenterVertically,
+                                              modifier = Modifier
+                                                  .clip(RoundedCornerShape(10.dp))
+                                                  .border(1.dp, Color(0xFFCBD5E1), RoundedCornerShape(10.dp))
+                                                  .clickable { onOpenExternal(store, item.productUrl) }
+                                                  .padding(horizontal = 10.dp, vertical = 5.dp)
+                                          ) {
+                                              Text(
+                                                  "Open App",
+                                                  fontSize = 11.sp,
+                                                  fontWeight = FontWeight.Medium,
+                                                  color = InkDark
+                                              )
+                                              Spacer(Modifier.width(4.dp))
+                                              Icon(
+                                                  Icons.AutoMirrored.Filled.OpenInNew,
+                                                  contentDescription = null,
+                                                  tint = InkMuted,
+                                                  modifier = Modifier.size(12.dp)
+                                              )
+                                          }
                                       }
                                   }
                               }
@@ -1331,15 +1911,14 @@ jobs:
                       }
                   }
 
-                  // Quick fallback strip for stores with 0 extracted items
                   val missingStores = activeStores.filter { (searchStates[it.id]?.items?.isEmpty() != false) }
                   if (missingStores.isNotEmpty()) {
                       item {
                           Spacer(Modifier.height(4.dp))
                           Text(
-                              "Open directly or set location:",
+                              "Check directly or set location:",
                               fontSize = 12.sp,
-                              color = Color(0xFF64748B)
+                              color = InkMuted
                           )
                           Spacer(Modifier.height(6.dp))
                           Row(
@@ -1356,6 +1935,65 @@ jobs:
                       }
                   }
               }
+          }
+
+          @Composable
+          private fun LocationSetupDialog(
+              location: UserLocation,
+              locationStores: List<StoreConfig>,
+              onSave: (UserLocation) -> Unit,
+              onOpenStorePin: (StoreConfig) -> Unit,
+              onDismiss: () -> Unit
+          ) {
+              var city by remember { mutableStateOf(location.city) }
+              var pincode by remember { mutableStateOf(location.pincode) }
+
+              AlertDialog(
+                  onDismissRequest = onDismiss,
+                  title = { Text("Delivery Location") },
+                  text = {
+                      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                          OutlinedTextField(
+                              value = city,
+                              onValueChange = { city = it },
+                              label = { Text("City") },
+                              singleLine = true,
+                              modifier = Modifier.fillMaxWidth()
+                          )
+                          OutlinedTextField(
+                              value = pincode,
+                              onValueChange = { pincode = it },
+                              label = { Text("Pincode") },
+                              singleLine = true,
+                              modifier = Modifier.fillMaxWidth()
+                          )
+                          Text(
+                              "Quick-commerce stores save your exact dark store in browser cookies. Tap any store below to confirm your address once:",
+                              fontSize = 12.sp,
+                              color = InkMuted
+                          )
+                          Row(
+                              modifier = Modifier.horizontalScroll(rememberScrollState()),
+                              horizontalArrangement = Arrangement.spacedBy(6.dp)
+                          ) {
+                              locationStores.forEach { st ->
+                                  AssistChip(
+                                      onClick = { onOpenStorePin(st) },
+                                      label = { Text(st.name, fontSize = 12.sp) }
+                                  )
+                              }
+                          }
+                      }
+                  },
+                  confirmButton = {
+                      Button(onClick = { onSave(UserLocation(city, pincode)) }) {
+                          Text("Save")
+                      }
+                  },
+                  dismissButton = {
+                      TextButton(onClick = onDismiss) { Text("Cancel") }
+                  }
+              )
           }
 
           @Composable
@@ -1430,7 +2068,7 @@ jobs:
                                       Text(
                                           store.categories.joinToString(", ") { it.label },
                                           fontSize = 11.sp,
-                                          color = Color(0xFF64748B)
+                                          color = InkMuted
                                       )
                                   }
                                   Switch(
@@ -1465,7 +2103,7 @@ jobs:
                                   modifier = Modifier.horizontalScroll(rememberScrollState()),
                                   horizontalArrangement = Arrangement.spacedBy(6.dp)
                               ) {
-                                  StoreCategory.entries.forEach { c ->
+                                  StoreCategory.entries.filter { it != StoreCategory.ALL }.forEach { c ->
                                       FilterChip(
                                           selected = c == customCat,
                                           onClick = { customCat = c },
@@ -1514,7 +2152,7 @@ jobs:
           }
           """)
 
-          print("PricePulse Android project generated successfully.")
+          print("PricePulse v2 Android project generated successfully.")
           PYEOF
 
       - name: Build Debug APK
