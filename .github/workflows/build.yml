@@ -333,7 +333,7 @@ jobs:
                       val match = regex.find(text)
                       if (match != null) {
                           val raw = match.groupValues[1].replace(Regex("\\\\s+"), " ").trim()
-                          if (raw.matches(Regex("^[23456]\\s*[gG]$"))) continue
+                          if (raw.matches(Regex("^[23456]\\\\s*[gG]$"))) continue
                           return raw
                       }
                   }
