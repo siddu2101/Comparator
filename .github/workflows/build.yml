@@ -1,0 +1,1527 @@
+name: Build PricePulse APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Generate PricePulse Android Project
+        run: |
+          python3 - << 'PYEOF'
+          import os
+          from pathlib import Path
+
+          def write(path: str, content: str):
+              p = Path(path)
+              p.parent.mkdir(parents=True, exist_ok=True)
+              p.write_text(content.lstrip("\n"), encoding="utf-8")
+
+          # 1. settings.gradle.kts
+          write("settings.gradle.kts", """
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "PricePulse"
+          include(":app")
+          """)
+
+          # 2. Root build.gradle.kts
+          write("build.gradle.kts", """
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          """)
+
+          # 3. gradle.properties
+          write("gradle.properties", """
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          """)
+
+          # 4. app/build.gradle.kts
+          write("app/build.gradle.kts", """
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.pricepulse.app"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.pricepulse.app"
+                  minSdk = 24
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+
+              buildFeatures {
+                  compose = true
+              }
+
+              composeOptions {
+                  kotlinCompilerExtensionVersion = "1.5.14"
+              }
+
+              packaging {
+                  resources {
+                      excludes += "/META-INF/{AL2.0,LGPL2.1}"
+                  }
+              }
+          }
+
+          dependencies {
+              implementation(platform("androidx.compose:compose-bom:2024.06.00"))
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.3")
+              implementation("androidx.activity:activity-compose:1.9.2")
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.ui:ui-graphics")
+              implementation("androidx.compose.material3:material3")
+              implementation("androidx.compose.material:material-icons-extended")
+          }
+          """)
+
+          # 5. AndroidManifest.xml
+          write("app/src/main/AndroidManifest.xml", """
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+              <application
+                  android:allowBackup="true"
+                  android:label="PricePulse"
+                  android:icon="@drawable/ic_launcher_fg"
+                  android:roundIcon="@drawable/ic_launcher_fg"
+                  android:supportsRtl="true"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@android:style/Theme.Material.Light.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          """)
+
+          # 6. Vector Launcher Icon
+          write("app/src/main/res/drawable/ic_launcher_fg.xml", """
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#0F766E"
+                  android:pathData="M0,0h108v108h-108z" />
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M34,30h40c3.3,0 6,2.7 6,6v36c0,3.3 -2.7,6 -6,6H34c-3.3,0 -6,-2.7 -6,-6V36C28,32.7 30.7,30 34,30zM38,44v6h32v-6H38zM38,56v6h20v-6H38z" />
+          </vector>
+          """)
+
+          # 7. StoreModels.kt
+          write("app/src/main/java/com/pricepulse/app/StoreModels.kt", """
+          package com.pricepulse.app
+
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.net.URLEncoder
+
+          enum class StoreCategory(val label: String) {
+              GROCERIES("Groceries"),
+              MEAT_FRESH("Meat & Fresh"),
+              SHOPPING("Shopping"),
+              PHARMACY("Pharmacy"),
+              FOOD("Food")
+          }
+
+          data class StoreConfig(
+              val id: String,
+              val name: String,
+              val categories: Set<StoreCategory>,
+              val searchUrlTemplate: String,
+              val packageName: String = "",
+              val accentHex: Long = 0xFF0F766E,
+              val autoExtract: Boolean = true,
+              val dashQuery: Boolean = false,
+              val isCustom: Boolean = false
+          ) {
+              fun buildSearchUrl(rawQuery: String): String {
+                  val trimmed = rawQuery.trim()
+                  val encoded = if (dashQuery) {
+                      URLEncoder.encode(trimmed.lowercase().replace(Regex("\\\\s+"), "-"), "UTF-8")
+                  } else {
+                      URLEncoder.encode(trimmed, "UTF-8")
+                  }
+                  return searchUrlTemplate.replace("{q}", encoded)
+              }
+          }
+
+          data class ExtractedItem(
+              val storeId: String,
+              val storeName: String,
+              val accentHex: Long,
+              val title: String,
+              val price: Double,
+              val priceDisplay: String,
+              val mrpDisplay: String = "",
+              val productUrl: String = ""
+          )
+
+          enum class LoadStatus { IDLE, LOADING, DONE, ERROR }
+
+          data class StoreSearchState(
+              val status: LoadStatus = LoadStatus.IDLE,
+              val items: List<ExtractedItem> = emptyList(),
+              val currentUrl: String = ""
+          )
+
+          object StoreRegistry {
+              val builtInStores: List<StoreConfig> = listOf(
+                  // Groceries & Quick Commerce
+                  StoreConfig(
+                      id = "blinkit",
+                      name = "Blinkit",
+                      categories = setOf(StoreCategory.GROCERIES, StoreCategory.MEAT_FRESH),
+                      searchUrlTemplate = "https://blinkit.com/s/?q={q}",
+                      packageName = "com.grofers.customerapp",
+                      accentHex = 0xFFD97706
+                  ),
+                  StoreConfig(
+                      id = "zepto",
+                      name = "Zepto",
+                      categories = setOf(StoreCategory.GROCERIES, StoreCategory.MEAT_FRESH),
+                      searchUrlTemplate = "https://www.zeptonow.com/search?query={q}",
+                      packageName = "com.zeptoconsumerapp",
+                      accentHex = 0xFF6D28D9
+                  ),
+                  StoreConfig(
+                      id = "dmart",
+                      name = "DMart Ready",
+                      categories = setOf(StoreCategory.GROCERIES),
+                      searchUrlTemplate = "https://www.dmart.in/searchResult?searchTerm={q}",
+                      packageName = "in.dmart",
+                      accentHex = 0xFF15803D
+                  ),
+                  StoreConfig(
+                      id = "instamart",
+                      name = "Instamart",
+                      categories = setOf(StoreCategory.GROCERIES, StoreCategory.MEAT_FRESH),
+                      searchUrlTemplate = "https://www.swiggy.com/instamart/search?custom_back=true&query={q}",
+                      packageName = "in.swiggy.android",
+                      accentHex = 0xFFEA580C
+                  ),
+                  StoreConfig(
+                      id = "bigbasket",
+                      name = "BigBasket",
+                      categories = setOf(StoreCategory.GROCERIES, StoreCategory.MEAT_FRESH),
+                      searchUrlTemplate = "https://www.bigbasket.com/ps/?q={q}",
+                      packageName = "com.bigbasket.mobileapp",
+                      accentHex = 0xFF65A30D
+                  ),
+                  StoreConfig(
+                      id = "jiomart",
+                      name = "JioMart",
+                      categories = setOf(StoreCategory.GROCERIES),
+                      searchUrlTemplate = "https://www.jiomart.com/search/{q}",
+                      packageName = "com.jpl.jiomart",
+                      accentHex = 0xFF0284C7
+                  ),
+
+                  // Meat & Fresh Specialists
+                  StoreConfig(
+                      id = "licious",
+                      name = "Licious",
+                      categories = setOf(StoreCategory.MEAT_FRESH),
+                      searchUrlTemplate = "https://www.licious.in/search?q={q}",
+                      packageName = "com.licious",
+                      accentHex = 0xFFE11D48
+                  ),
+                  StoreConfig(
+                      id = "freshtohome",
+                      name = "FreshToHome",
+                      categories = setOf(StoreCategory.MEAT_FRESH),
+                      searchUrlTemplate = "https://www.freshtohome.com/catalogsearch/result/?q={q}",
+                      packageName = "com.freshtohome",
+                      accentHex = 0xFF059669
+                  ),
+
+                  // Shopping & Electronics
+                  StoreConfig(
+                      id = "amazon",
+                      name = "Amazon.in",
+                      categories = setOf(StoreCategory.SHOPPING, StoreCategory.GROCERIES),
+                      searchUrlTemplate = "https://www.amazon.in/s?k={q}",
+                      packageName = "in.amazon.mShop.android.shopping",
+                      accentHex = 0xFFD97706
+                  ),
+                  StoreConfig(
+                      id = "flipkart",
+                      name = "Flipkart",
+                      categories = setOf(StoreCategory.SHOPPING),
+                      searchUrlTemplate = "https://www.flipkart.com/search?q={q}",
+                      packageName = "com.flipkart.android",
+                      accentHex = 0xFF2563EB
+                  ),
+                  StoreConfig(
+                      id = "myntra",
+                      name = "Myntra",
+                      categories = setOf(StoreCategory.SHOPPING),
+                      searchUrlTemplate = "https://www.myntra.com/{q}",
+                      packageName = "com.myntra.android",
+                      accentHex = 0xFFDB2777,
+                      dashQuery = true
+                  ),
+                  StoreConfig(
+                      id = "ajio",
+                      name = "Ajio",
+                      categories = setOf(StoreCategory.SHOPPING),
+                      searchUrlTemplate = "https://www.ajio.com/search/?text={q}",
+                      packageName = "com.ril.ajio",
+                      accentHex = 0xFF334155
+                  ),
+                  StoreConfig(
+                      id = "meesho",
+                      name = "Meesho",
+                      categories = setOf(StoreCategory.SHOPPING),
+                      searchUrlTemplate = "https://www.meesho.com/search?q={q}",
+                      packageName = "com.meesho.supply",
+                      accentHex = 0xFF9333EA
+                  ),
+                  StoreConfig(
+                      id = "nykaa",
+                      name = "Nykaa",
+                      categories = setOf(StoreCategory.SHOPPING),
+                      searchUrlTemplate = "https://www.nykaa.com/search/result/?q={q}",
+                      packageName = "com.fsn.nykaa",
+                      accentHex = 0xFFEC4899
+                  ),
+                  StoreConfig(
+                      id = "croma",
+                      name = "Croma",
+                      categories = setOf(StoreCategory.SHOPPING),
+                      searchUrlTemplate = "https://www.croma.com/searchB?q={q}%3Arelevance",
+                      packageName = "com.croma.app",
+                      accentHex = 0xFF0D9488
+                  ),
+
+                  // Pharmacy & Health
+                  StoreConfig(
+                      id = "1mg",
+                      name = "Tata 1mg",
+                      categories = setOf(StoreCategory.PHARMACY),
+                      searchUrlTemplate = "https://www.1mg.com/search/all?name={q}",
+                      packageName = "com.aranoah.healthkart.plus",
+                      accentHex = 0xFFEA580C
+                  ),
+                  StoreConfig(
+                      id = "pharmeasy",
+                      name = "PharmEasy",
+                      categories = setOf(StoreCategory.PHARMACY),
+                      searchUrlTemplate = "https://pharmeasy.in/search/all?name={q}",
+                      packageName = "com.phonegap.rxpal",
+                      accentHex = 0xFF0F766E
+                  ),
+                  StoreConfig(
+                      id = "apollo",
+                      name = "Apollo 24|7",
+                      categories = setOf(StoreCategory.PHARMACY),
+                      searchUrlTemplate = "https://www.apollo247.com/search-medicines/{q}",
+                      packageName = "com.apollo.patientapp",
+                      accentHex = 0xFF0369A1
+                  ),
+                  StoreConfig(
+                      id = "netmeds",
+                      name = "Netmeds",
+                      categories = setOf(StoreCategory.PHARMACY),
+                      searchUrlTemplate = "https://www.netmeds.com/catalogsearch/result/{q}/all",
+                      packageName = "com.NetmedsMarketplace.Netmeds",
+                      accentHex = 0xFF0891B2
+                  ),
+
+                  // Food Delivery
+                  StoreConfig(
+                      id = "swiggy_food",
+                      name = "Swiggy",
+                      categories = setOf(StoreCategory.FOOD),
+                      searchUrlTemplate = "https://www.swiggy.com/search?query={q}",
+                      packageName = "in.swiggy.android",
+                      accentHex = 0xFFEA580C,
+                      autoExtract = true
+                  ),
+                  StoreConfig(
+                      id = "zomato",
+                      name = "Zomato",
+                      categories = setOf(StoreCategory.FOOD),
+                      searchUrlTemplate = "https://www.zomato.com/bangalore/delivery?q={q}",
+                      packageName = "com.application.zomato",
+                      accentHex = 0xFFDC2626,
+                      autoExtract = true
+                  )
+              )
+
+              private const val PREFS_NAME = "pricepulse_prefs"
+              private const val KEY_DISABLED = "disabled_store_ids"
+              private const val KEY_CUSTOM = "custom_stores_json"
+
+              fun loadDisabledIds(context: Context): Set<String> {
+                  val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                  return prefs.getStringSet(KEY_DISABLED, emptySet())?.toSet() ?: emptySet()
+              }
+
+              fun saveDisabledIds(context: Context, disabled: Set<String>) {
+                  val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                  prefs.edit().putStringSet(KEY_DISABLED, disabled).apply()
+              }
+
+              fun loadCustomStores(context: Context): List<StoreConfig> {
+                  val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                  val raw = prefs.getString(KEY_CUSTOM, "[]") ?: "[]"
+                  val result = mutableListOf<StoreConfig>()
+                  try {
+                      val arr = JSONArray(raw)
+                      for (i in 0 until arr.length()) {
+                          val o = arr.getJSONObject(i)
+                          val catName = o.optString("category", StoreCategory.SHOPPING.name)
+                          val cat = runCatching { StoreCategory.valueOf(catName) }
+                              .getOrDefault(StoreCategory.SHOPPING)
+                          result.add(
+                              StoreConfig(
+                                  id = o.getString("id"),
+                                  name = o.getString("name"),
+                                  categories = setOf(cat),
+                                  searchUrlTemplate = o.getString("url"),
+                                  accentHex = 0xFF475569,
+                                  isCustom = true
+                              )
+                          )
+                      }
+                  } catch (_: Exception) { }
+                  return result
+              }
+
+              fun saveCustomStores(context: Context, stores: List<StoreConfig>) {
+                  val arr = JSONArray()
+                  stores.forEach { s ->
+                      val o = JSONObject()
+                      o.put("id", s.id)
+                      o.put("name", s.name)
+                      o.put("category", s.categories.firstOrNull()?.name ?: StoreCategory.SHOPPING.name)
+                      o.put("url", s.searchUrlTemplate)
+                      arr.put(o)
+                  }
+                  context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                      .edit()
+                      .putString(KEY_CUSTOM, arr.toString())
+                      .apply()
+              }
+          }
+          """)
+
+          # 8. PriceExtractorJs.kt
+          write("app/src/main/java/com/pricepulse/app/PriceExtractorJs.kt", """
+          package com.pricepulse.app
+
+          object PriceExtractorJs {
+              fun buildScript(storeId: String): String = \"\"\"
+              (function() {
+                try {
+                  // Dismiss common login popups (e.g., Flipkart)
+                  var closeBtns = document.querySelectorAll('button._2KpZ6l._2doB4z, button[aria-label="Close"], span[role="button"]');
+                  for (var c = 0; c < closeBtns.length; c++) {
+                    var txt = (closeBtns[c].innerText || '').trim();
+                    if (txt === '✕' || txt === 'X') { try { closeBtns[c].click(); } catch(e) {} }
+                  }
+
+                  var results = [];
+                  var seen = {};
+                  var priceRegex = /(?:₹|Rs\\.?|INR)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)/i;
+
+                  function cleanText(s) {
+                    return (s || '').replace(/\\s+/g, ' ').trim();
+                  }
+
+                  function isNoisePrice(text) {
+                    var lower = text.toLowerCase();
+                    return lower.indexOf('off') !== -1 ||
+                           lower.indexOf('save') !== -1 ||
+                           lower.indexOf('cashback') !== -1 ||
+                           lower.indexOf('free delivery') !== -1 ||
+                           lower.indexOf('min order') !== -1 ||
+                           lower.indexOf('above') !== -1 ||
+                           lower.indexOf('coupon') !== -1;
+                  }
+
+                  function addResult(title, priceNum, priceDisp, mrpDisp, url) {
+                    if (!title || title.length < 3) return;
+                    if (!priceNum || isNaN(priceNum) || priceNum < 5 || priceNum > 500000) return;
+                    var key = title.toLowerCase().slice(0, 32) + '_' + Math.round(priceNum);
+                    if (seen[key]) return;
+                    seen[key] = true;
+                    results.push({
+                      title: title.slice(0, 95),
+                      price: priceNum,
+                      priceDisplay: priceDisp,
+                      mrpDisplay: mrpDisp || '',
+                      url: url || window.location.href
+                    });
+                  }
+
+                  // Amazon-specific fast path
+                  if ('$storeId' === 'amazon') {
+                    var cards = document.querySelectorAll('[data-component-type="s-search-result"]');
+                    for (var i = 0; i < cards.length && results.length < 4; i++) {
+                      var titleEl = cards[i].querySelector('h2');
+                      var priceEl = cards[i].querySelector('.a-price .a-price-whole');
+                      var linkEl = cards[i].querySelector('h2 a');
+                      if (titleEl && priceEl) {
+                        var rawP = cleanText(priceEl.innerText).replace(/[^0-9.]/g, '');
+                        var num = parseFloat(rawP);
+                        addResult(cleanText(titleEl.innerText), num, '₹' + Math.round(num).toLocaleString('en-IN'), '', linkEl ? linkEl.href : window.location.href);
+                      }
+                    }
+                  }
+
+                  // Universal smart DOM card scanner (Blinkit, Zepto, DMart, Licious, FreshToHome, Flipkart, Myntra, BigBasket, 1mg, etc.)
+                  if (results.length === 0) {
+                    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null, false);
+                    var priceNodes = [];
+                    var node;
+                    while ((node = walker.nextNode())) {
+                      var t = cleanText(node.nodeValue);
+                      if (t.length >= 2 && t.length <= 28 && priceRegex.test(t) && !isNoisePrice(t)) {
+                        var parent = node.parentElement;
+                        if (parent && parent.offsetHeight > 0 && parent.offsetWidth > 0) {
+                          var style = window.getComputedStyle(parent);
+                          if (style.textDecorationLine && style.textDecorationLine.indexOf('line-through') !== -1) {
+                            continue;
+                          }
+                          priceNodes.push({ el: parent, text: t });
+                        }
+                      }
+                    }
+
+                    for (var j = 0; j < priceNodes.length && results.length < 5; j++) {
+                      var pEl = priceNodes[j].el;
+                      var match = priceNodes[j].text.match(priceRegex);
+                      if (!match) continue;
+                      var num = parseFloat(match[1].replace(/,/g, ''));
+                      if (isNaN(num) || num < 5) continue;
+
+                      // Walk up to find a card container
+                      var container = pEl;
+                      var bestTitle = '';
+                      var bestHref = window.location.href;
+                      for (var depth = 0; depth < 7 && container && container !== document.body; depth++) {
+                        container = container.parentElement;
+                        if (!container) break;
+                        var rect = container.getBoundingClientRect();
+                        if (rect.height < 60 || rect.height > 620) continue;
+
+                        if (container.tagName === 'A' && container.href) {
+                          bestHref = container.href;
+                        } else {
+                          var aTag = container.querySelector('a[href]');
+                          if (aTag && aTag.href) bestHref = aTag.href;
+                        }
+
+                        var candidates = container.querySelectorAll('h1, h2, h3, h4, p, div, span');
+                        for (var k = 0; k < candidates.length; k++) {
+                          var cand = candidates[k];
+                          if (cand === pEl || cand.contains(pEl)) continue;
+                          if (cand.children.length > 2) continue;
+                          var ct = cleanText(cand.innerText);
+                          if (ct.length >= 6 && ct.length <= 105 && !priceRegex.test(ct)) {
+                            var low = ct.toLowerCase();
+                            if (low === 'add' || low === 'add to cart' || low.indexOf('mins') === ct.length - 4 ||
+                                low.indexOf('off') === ct.length - 3 || low.indexOf('sponsored') !== -1 ||
+                                low.indexOf('out of stock') !== -1 || low.indexOf('notify') !== -1) {
+                              continue;
+                            }
+                            if (ct.length > bestTitle.length) {
+                              bestTitle = ct;
+                            }
+                          }
+                        }
+                        if (bestTitle.length >= 8) break;
+                      }
+
+                      if (bestTitle.length >= 4) {
+                        addResult(bestTitle, num, '₹' + Math.round(num).toLocaleString('en-IN'), '', bestHref);
+                      }
+                    }
+                  }
+
+                  if (window.PriceBridge && window.PriceBridge.onPricesExtracted) {
+                    window.PriceBridge.onPricesExtracted('$storeId', JSON.stringify(results));
+                  }
+                } catch (err) {
+                  if (window.PriceBridge && window.PriceBridge.onPricesExtracted) {
+                    window.PriceBridge.onPricesExtracted('$storeId', '[]');
+                  }
+                }
+              })();
+              \"\"\".trimIndent()
+          }
+          """)
+
+          # 9. WebViewPool.kt
+          write("app/src/main/java/com/pricepulse/app/WebViewPool.kt", """
+          package com.pricepulse.app
+
+          import android.annotation.SuppressLint
+          import android.content.Context
+          import android.os.Handler
+          import android.os.Looper
+          import android.view.ViewGroup
+          import android.webkit.CookieManager
+          import android.webkit.JavascriptInterface
+          import android.webkit.WebChromeClient
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebSettings
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import org.json.JSONArray
+
+          class WebViewPool(
+              private val context: Context,
+              private val onStateUpdate: (storeId: String, status: LoadStatus, items: List<ExtractedItem>?, url: String?) -> Unit
+          ) {
+              private val webViews = mutableMapOf<String, WebView>()
+              private val storeLookup = mutableMapOf<String, StoreConfig>()
+              private val mainHandler = Handler(Looper.getMainLooper())
+
+              private val mobileUserAgent =
+                  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+              @SuppressLint("SetJavaScriptEnabled")
+              fun getOrCreate(store: StoreConfig): WebView {
+                  storeLookup[store.id] = store
+                  return webViews.getOrPut(store.id) {
+                      WebView(context).apply {
+                          layoutParams = ViewGroup.LayoutParams(
+                              ViewGroup.LayoutParams.MATCH_PARENT,
+                              ViewGroup.LayoutParams.MATCH_PARENT
+                          )
+                          settings.apply {
+                              javaScriptEnabled = true
+                              domStorageEnabled = true
+                              databaseEnabled = true
+                              loadWithOverviewMode = true
+                              useWideViewPort = true
+                              mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                              userAgentString = mobileUserAgent
+                              setSupportZoom(true)
+                              builtInZoomControls = true
+                              displayZoomControls = false
+                          }
+
+                          val cm = CookieManager.getInstance()
+                          cm.setAcceptCookie(true)
+                          cm.setAcceptThirdPartyCookies(this, true)
+
+                          addJavascriptInterface(PriceBridge(), "PriceBridge")
+                          webChromeClient = WebChromeClient()
+                          webViewClient = object : WebViewClient() {
+                              override fun shouldOverrideUrlLoading(
+                                  view: WebView?,
+                                  request: WebResourceRequest?
+                              ): Boolean {
+                                  val url = request?.url?.toString() ?: return false
+                                  // Keep http/https inside WebView; block intent:// auto-hijacks
+                                  return !(url.startsWith("http://") || url.startsWith("https://"))
+                              }
+
+                              override fun onPageFinished(view: WebView?, url: String?) {
+                                  super.onPageFinished(view, url)
+                                  CookieManager.getInstance().flush()
+                                  onStateUpdate(store.id, LoadStatus.DONE, null, url)
+                                  if (store.autoExtract && view != null) {
+                                      scheduleExtraction(view, store.id)
+                                  }
+                              }
+                          }
+                      }
+                  }
+              }
+
+              fun loadSearch(store: StoreConfig, query: String) {
+                  val wv = getOrCreate(store)
+                  val url = store.buildSearchUrl(query)
+                  onStateUpdate(store.id, LoadStatus.LOADING, emptyList(), url)
+                  wv.loadUrl(url)
+              }
+
+              fun triggerExtract(storeId: String) {
+                  val wv = webViews[storeId] ?: return
+                  wv.evaluateJavascript(PriceExtractorJs.buildScript(storeId), null)
+              }
+
+              private fun scheduleExtraction(webView: WebView, storeId: String) {
+                  val delays = listOf(1500L, 3500L, 6000L)
+                  delays.forEach { delay ->
+                      mainHandler.postDelayed({
+                          if (webViews[storeId] === webView) {
+                              webView.evaluateJavascript(PriceExtractorJs.buildScript(storeId), null)
+                          }
+                      }, delay)
+                  }
+              }
+
+              fun destroyAll() {
+                  mainHandler.removeCallbacksAndMessages(null)
+                  webViews.values.forEach { wv ->
+                      (wv.parent as? ViewGroup)?.removeView(wv)
+                      wv.destroy()
+                  }
+                  webViews.clear()
+              }
+
+              private inner class PriceBridge {
+                  @JavascriptInterface
+                  fun onPricesExtracted(storeId: String, jsonPayload: String) {
+                      val store = storeLookup[storeId] ?: return
+                      val parsed = mutableListOf<ExtractedItem>()
+                      try {
+                          val arr = JSONArray(jsonPayload)
+                          for (i in 0 until arr.length()) {
+                              val o = arr.getJSONObject(i)
+                              parsed.add(
+                                  ExtractedItem(
+                                      storeId = store.id,
+                                      storeName = store.name,
+                                      accentHex = store.accentHex,
+                                      title = o.optString("title", ""),
+                                      price = o.optDouble("price", 0.0),
+                                      priceDisplay = o.optString("priceDisplay", ""),
+                                      mrpDisplay = o.optString("mrpDisplay", ""),
+                                      productUrl = o.optString("url", "")
+                                  )
+                              )
+                          }
+                      } catch (_: Exception) { }
+
+                      mainHandler.post {
+                          if (parsed.isNotEmpty()) {
+                              onStateUpdate(storeId, LoadStatus.DONE, parsed, null)
+                          }
+                      }
+                  }
+              }
+          }
+          """)
+
+          # 10. MainActivity.kt
+          write("app/src/main/java/com/pricepulse/app/MainActivity.kt", """
+          package com.pricepulse.app
+
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import android.view.ViewGroup
+          import android.widget.FrameLayout
+          import android.widget.Toast
+          import androidx.activity.ComponentActivity
+          import androidx.activity.compose.setContent
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.border
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.horizontalScroll
+          import androidx.compose.foundation.layout.*
+          import androidx.compose.foundation.lazy.LazyColumn
+          import androidx.compose.foundation.lazy.itemsIndexed
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.text.KeyboardActions
+          import androidx.compose.foundation.text.KeyboardOptions
+          import androidx.compose.material.icons.Icons
+          import androidx.compose.material.icons.automirrored.filled.ArrowBack
+          import androidx.compose.material.icons.automirrored.filled.OpenInNew
+          import androidx.compose.material.icons.filled.*
+          import androidx.compose.material3.*
+          import androidx.compose.runtime.*
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.alpha
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.text.input.ImeAction
+          import androidx.compose.ui.text.style.TextOverflow
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.compose.ui.viewinterop.AndroidView
+          import androidx.compose.ui.zIndex
+
+          class MainActivity : ComponentActivity() {
+              private lateinit var webViewPool: WebViewPool
+              private val searchStates = mutableStateMapOf<String, StoreSearchState>()
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  webViewPool = WebViewPool(this) { storeId, status, items, url ->
+                      val prev = searchStates[storeId] ?: StoreSearchState()
+                      searchStates[storeId] = prev.copy(
+                          status = status,
+                          items = items ?: prev.items,
+                          currentUrl = url ?: prev.currentUrl
+                      )
+                  }
+
+                  setContent {
+                      MaterialTheme(
+                          colorScheme = lightColorScheme(
+                              primary = Color(0xFF0F766E),
+                              onPrimary = Color.White,
+                              secondary = Color(0xFF0284C7),
+                              background = Color(0xFFF8FAFC),
+                              surface = Color.White
+                          )
+                      ) {
+                          PricePulseScreen(
+                              webViewPool = webViewPool,
+                              searchStates = searchStates
+                          )
+                      }
+                  }
+              }
+
+              override fun onDestroy() {
+                  webViewPool.destroyAll()
+                  super.onDestroy()
+              }
+          }
+
+          @OptIn(ExperimentalMaterial3Api::class)
+          @Composable
+          fun PricePulseScreen(
+              webViewPool: WebViewPool,
+              searchStates: MutableMap<String, StoreSearchState>
+          ) {
+              val context = LocalContext.current
+              val keyboard = LocalSoftwareKeyboardController.current
+
+              var query by remember { mutableStateOf("") }
+              var lastSearchedQuery by remember { mutableStateOf("") }
+              var selectedCategory by remember { mutableStateOf(StoreCategory.GROCERIES) }
+              var selectedTabId by remember { mutableStateOf("compare") }
+              var showSettings by remember { mutableStateOf(false) }
+
+              var disabledIds by remember { mutableStateOf(StoreRegistry.loadDisabledIds(context)) }
+              var customStores by remember { mutableStateOf(StoreRegistry.loadCustomStores(context)) }
+
+              val allStores = remember(customStores) { StoreRegistry.builtInStores + customStores }
+              val activeStores = remember(allStores, selectedCategory, disabledIds) {
+                  allStores.filter { selectedCategory in it.categories && it.id !in disabledIds }
+              }
+
+              fun runSearch() {
+                  val q = query.trim()
+                  if (q.isEmpty()) return
+                  keyboard?.hide()
+                  lastSearchedQuery = q
+                  selectedTabId = "compare"
+                  activeStores.forEach { store ->
+                      webViewPool.loadSearch(store, q)
+                  }
+              }
+
+              Scaffold(
+                  containerColor = MaterialTheme.colorScheme.background,
+                  topBar = {
+                      Column(
+                          modifier = Modifier
+                              .fillMaxWidth()
+                              .background(Color.White)
+                              .statusBarsPadding()
+                              .padding(horizontal = 12.dp, vertical = 8.dp)
+                      ) {
+                          // Search Row
+                          Row(
+                              verticalAlignment = Alignment.CenterVertically,
+                              modifier = Modifier.fillMaxWidth()
+                          ) {
+                              OutlinedTextField(
+                                  value = query,
+                                  onValueChange = { query = it },
+                                  placeholder = { Text("Search item (e.g. Amul Butter 500g)", fontSize = 14.sp) },
+                                  singleLine = true,
+                                  leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                  trailingIcon = {
+                                      if (query.isNotEmpty()) {
+                                          IconButton(onClick = { query = "" }) {
+                                              Icon(Icons.Default.Clear, contentDescription = "Clear")
+                                          }
+                                      }
+                                  },
+                                  keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                  keyboardActions = KeyboardActions(onSearch = { runSearch() }),
+                                  shape = RoundedCornerShape(24.dp),
+                                  modifier = Modifier.weight(1f),
+                                  colors = OutlinedTextFieldDefaults.colors(
+                                      focusedContainerColor = Color(0xFFF1F5F9),
+                                      unfocusedContainerColor = Color(0xFFF1F5F9),
+                                      focusedBorderColor = Color(0xFF0F766E),
+                                      unfocusedBorderColor = Color.Transparent
+                                  )
+                              )
+                              Spacer(Modifier.width(6.dp))
+                              FilledIconButton(
+                                  onClick = { runSearch() },
+                                  colors = IconButtonDefaults.filledIconButtonColors(
+                                      containerColor = Color(0xFF0F766E)
+                                  )
+                              ) {
+                                  Icon(Icons.Default.Search, contentDescription = "Search", tint = Color.White)
+                              }
+                              IconButton(onClick = { showSettings = true }) {
+                                  Icon(Icons.Default.Tune, contentDescription = "Store Toggles")
+                              }
+                          }
+
+                          Spacer(Modifier.height(8.dp))
+
+                          // Category Pills
+                          Row(
+                              modifier = Modifier
+                                  .fillMaxWidth()
+                                  .horizontalScroll(rememberScrollState()),
+                              horizontalArrangement = Arrangement.spacedBy(8.dp)
+                          ) {
+                              StoreCategory.entries.forEach { cat ->
+                                  val isSelected = cat == selectedCategory
+                                  FilterChip(
+                                      selected = isSelected,
+                                      onClick = {
+                                          selectedCategory = cat
+                                          selectedTabId = "compare"
+                                      },
+                                      label = { Text(cat.label, fontSize = 13.sp) },
+                                      colors = FilterChipDefaults.filterChipColors(
+                                          selectedContainerColor = Color(0xFF0F766E),
+                                          selectedLabelColor = Color.White
+                                      )
+                                  )
+                              }
+                          }
+
+                          Spacer(Modifier.height(6.dp))
+
+                          // Platform Sub-Tabs (Compare + Active Stores)
+                          Row(
+                              modifier = Modifier
+                                  .fillMaxWidth()
+                                  .horizontalScroll(rememberScrollState()),
+                              horizontalArrangement = Arrangement.spacedBy(6.dp)
+                          ) {
+                              TabChip(
+                                  label = "Compare",
+                                  selected = selectedTabId == "compare",
+                                  dotColor = Color(0xFF0F766E),
+                                  onClick = { selectedTabId = "compare" }
+                              )
+                              activeStores.forEach { store ->
+                                  val st = searchStates[store.id]
+                                  val dot = when {
+                                      st?.status == LoadStatus.LOADING -> Color(0xFFF59E0B)
+                                      (st?.items?.size ?: 0) > 0 -> Color(0xFF16A34A)
+                                      st?.status == LoadStatus.DONE -> Color(0xFF94A3B8)
+                                      else -> Color(store.accentHex)
+                                  }
+                                  val countSuffix = if ((st?.items?.size ?: 0) > 0) " (${st?.items?.size})" else ""
+                                  TabChip(
+                                      label = store.name + countSuffix,
+                                      selected = selectedTabId == store.id,
+                                      dotColor = dot,
+                                      onClick = {
+                                          selectedTabId = store.id
+                                          if (lastSearchedQuery.isNotEmpty() && st == null) {
+                                              webViewPool.loadSearch(store, lastSearchedQuery)
+                                          }
+                                      }
+                                  )
+                              }
+                          }
+                      }
+                  }
+              ) { padding ->
+                  Box(
+                      modifier = Modifier
+                          .fillMaxSize()
+                          .padding(padding)
+                  ) {
+                      // Keep active category WebViews attached at full size so SPAs render & extract in background
+                      activeStores.forEach { store ->
+                          val isVisible = selectedTabId == store.id
+                          key(store.id) {
+                              Box(
+                                  modifier = Modifier
+                                      .fillMaxSize()
+                                      .zIndex(if (isVisible) 2f else 0f)
+                                      .alpha(if (isVisible) 1f else 0f)
+                              ) {
+                                  AndroidView(
+                                      factory = { ctx ->
+                                          FrameLayout(ctx).apply {
+                                              val wv = webViewPool.getOrCreate(store)
+                                              (wv.parent as? ViewGroup)?.removeView(wv)
+                                              addView(wv)
+                                          }
+                                      },
+                                      modifier = Modifier.fillMaxSize()
+                                  )
+
+                                  if (isVisible) {
+                                      StoreWebViewDock(
+                                          store = store,
+                                          onBack = {
+                                              val wv = webViewPool.getOrCreate(store)
+                                              if (wv.canGoBack()) wv.goBack()
+                                          },
+                                          onReload = {
+                                              webViewPool.getOrCreate(store).reload()
+                                          },
+                                          onRescan = {
+                                              webViewPool.triggerExtract(store.id)
+                                              Toast.makeText(context, "Scanning ${store.name} prices...", Toast.LENGTH_SHORT).show()
+                                          },
+                                          onOpenApp = {
+                                              val url = searchStates[store.id]?.currentUrl
+                                                  ?.takeIf { it.isNotBlank() }
+                                                  ?: store.buildSearchUrl(lastSearchedQuery.ifBlank { query })
+                                              openExternalStore(context, store, url)
+                                          },
+                                          modifier = Modifier
+                                              .align(Alignment.BottomCenter)
+                                              .padding(12.dp)
+                                      )
+                                  }
+                              }
+                          }
+                      }
+
+                      // Compare Overlay
+                      if (selectedTabId == "compare") {
+                          CompareOverlay(
+                              activeStores = activeStores,
+                              searchStates = searchStates,
+                              lastSearchedQuery = lastSearchedQuery,
+                              onViewStoreTab = { storeId -> selectedTabId = storeId },
+                              onOpenExternal = { store, url -> openExternalStore(context, store, url) },
+                              modifier = Modifier
+                                  .fillMaxSize()
+                                  .zIndex(3f)
+                                  .background(MaterialTheme.colorScheme.background)
+                          )
+                      }
+                  }
+              }
+
+              if (showSettings) {
+                  StoreSettingsDialog(
+                      allStores = allStores,
+                      disabledIds = disabledIds,
+                      onToggle = { id, enabled ->
+                          val next = if (enabled) disabledIds - id else disabledIds + id
+                          disabledIds = next
+                          StoreRegistry.saveDisabledIds(context, next)
+                      },
+                      onAddCustom = { name, cat, urlTemplate ->
+                          val newStore = StoreConfig(
+                              id = "custom_" + System.currentTimeMillis(),
+                              name = name,
+                              categories = setOf(cat),
+                              searchUrlTemplate = urlTemplate,
+                              accentHex = 0xFF475569,
+                              isCustom = true
+                          )
+                          val updated = customStores + newStore
+                          customStores = updated
+                          StoreRegistry.saveCustomStores(context, updated)
+                      },
+                      onDismiss = { showSettings = false }
+                  )
+              }
+          }
+
+          @Composable
+          private fun TabChip(
+              label: String,
+              selected: Boolean,
+              dotColor: Color,
+              onClick: () -> Unit
+          ) {
+              val bg = if (selected) Color(0xFF0F766E).copy(alpha = 0.14f) else Color(0xFFF1F5F9)
+              val borderColor = if (selected) Color(0xFF0F766E) else Color.Transparent
+              Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  modifier = Modifier
+                      .clip(RoundedCornerShape(18.dp))
+                      .background(bg)
+                      .border(1.dp, borderColor, RoundedCornerShape(18.dp))
+                      .clickable(onClick = onClick)
+                      .padding(horizontal = 12.dp, vertical = 7.dp)
+              ) {
+                  Box(
+                      modifier = Modifier
+                          .size(8.dp)
+                          .clip(CircleShape)
+                          .background(dotColor)
+                  )
+                  Spacer(Modifier.width(6.dp))
+                  Text(
+                      text = label,
+                      fontSize = 13.sp,
+                      fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                      color = if (selected) Color(0xFF0F766E) else Color(0xFF334155)
+                  )
+              }
+          }
+
+          @Composable
+          private fun CompareOverlay(
+              activeStores: List<StoreConfig>,
+              searchStates: Map<String, StoreSearchState>,
+              lastSearchedQuery: String,
+              onViewStoreTab: (String) -> Unit,
+              onOpenExternal: (StoreConfig, String) -> Unit,
+              modifier: Modifier = Modifier
+          ) {
+              val activeIds = remember(activeStores) { activeStores.map { it.id }.toSet() }
+              val storeMap = remember(activeStores) { activeStores.associateBy { it.id } }
+
+              val allExtracted = activeIds
+                  .flatMap { id -> searchStates[id]?.items ?: emptyList() }
+                  .sortedBy { it.price }
+
+              val loadingCount = activeIds.count { searchStates[it]?.status == LoadStatus.LOADING }
+              val doneCount = activeIds.count { searchStates[it]?.status == LoadStatus.DONE }
+
+              if (lastSearchedQuery.isBlank()) {
+                  Box(modifier = modifier, contentAlignment = Alignment.Center) {
+                      Column(
+                          horizontalAlignment = Alignment.CenterHorizontally,
+                          modifier = Modifier.padding(28.dp)
+                      ) {
+                          Icon(
+                              Icons.Default.ShoppingCart,
+                              contentDescription = null,
+                              tint = Color(0xFF0F766E),
+                              modifier = Modifier.size(52.dp)
+                          )
+                          Spacer(Modifier.height(12.dp))
+                          Text(
+                              "Search across ${activeStores.size} platforms at once",
+                              fontWeight = FontWeight.SemiBold,
+                              fontSize = 17.sp,
+                              color = Color(0xFF0F172A)
+                          )
+                          Spacer(Modifier.height(6.dp))
+                          Text(
+                              "Tip: Tap Blinkit, Zepto, DMart, or Licious once to set your delivery pincode. It stays saved for future searches.",
+                              fontSize = 13.sp,
+                              color = Color(0xFF64748B)
+                          )
+                      }
+                  }
+                  return
+              }
+
+              LazyColumn(
+                  modifier = modifier,
+                  contentPadding = PaddingValues(12.dp),
+                  verticalArrangement = Arrangement.spacedBy(10.dp)
+              ) {
+                  item {
+                      Row(
+                          verticalAlignment = Alignment.CenterVertically,
+                          modifier = Modifier.fillMaxWidth()
+                      ) {
+                          if (loadingCount > 0) {
+                              CircularProgressIndicator(
+                                  modifier = Modifier.size(16.dp),
+                                  strokeWidth = 2.dp
+                              )
+                              Spacer(Modifier.width(8.dp))
+                          }
+                          Text(
+                              text = "$doneCount of ${activeStores.size} stores synced · Sorted by lowest price",
+                              fontSize = 12.sp,
+                              color = Color(0xFF475569)
+                          )
+                      }
+                  }
+
+                  if (allExtracted.isEmpty() && loadingCount == 0) {
+                      item {
+                          Card(
+                              colors = CardDefaults.cardColors(containerColor = Color.White),
+                              shape = RoundedCornerShape(14.dp)
+                          ) {
+                              Column(Modifier.padding(16.dp)) {
+                                  Text(
+                                      "No prices auto-extracted yet",
+                                      fontWeight = FontWeight.SemiBold,
+                                      fontSize = 15.sp
+                                  )
+                                  Spacer(Modifier.height(4.dp))
+                                  Text(
+                                      "Some stores need a one-time delivery location or login inside their tab. Tap any store tab above to view it live and hit Re-scan.",
+                                      fontSize = 13.sp,
+                                      color = Color(0xFF64748B)
+                                  )
+                              }
+                          }
+                      }
+                  }
+
+                  itemsIndexed(allExtracted) { index, item ->
+                      val store = storeMap[item.storeId]
+                      Card(
+                          colors = CardDefaults.cardColors(containerColor = Color.White),
+                          elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                          shape = RoundedCornerShape(14.dp),
+                          modifier = Modifier.fillMaxWidth()
+                      ) {
+                          Column(Modifier.padding(14.dp)) {
+                              Row(
+                                  verticalAlignment = Alignment.CenterVertically,
+                                  horizontalArrangement = Arrangement.SpaceBetween,
+                                  modifier = Modifier.fillMaxWidth()
+                              ) {
+                                  Row(verticalAlignment = Alignment.CenterVertically) {
+                                      Box(
+                                          modifier = Modifier
+                                              .clip(RoundedCornerShape(8.dp))
+                                              .background(Color(item.accentHex))
+                                              .padding(horizontal = 8.dp, vertical = 3.dp)
+                                      ) {
+                                          Text(
+                                              item.storeName,
+                                              color = Color.White,
+                                              fontSize = 11.sp,
+                                              fontWeight = FontWeight.SemiBold
+                                          )
+                                      }
+                                      if (index == 0) {
+                                          Spacer(Modifier.width(8.dp))
+                                          Box(
+                                              modifier = Modifier
+                                                  .clip(RoundedCornerShape(8.dp))
+                                                  .background(Color(0xFFDCFCE7))
+                                                  .padding(horizontal = 8.dp, vertical = 3.dp)
+                                          ) {
+                                              Text(
+                                                  "Lowest Price",
+                                                  color = Color(0xFF15803D),
+                                                  fontSize = 11.sp,
+                                                  fontWeight = FontWeight.SemiBold
+                                              )
+                                          }
+                                      }
+                                  }
+                                  Text(
+                                      item.priceDisplay,
+                                      fontSize = 20.sp,
+                                      fontWeight = FontWeight.Bold,
+                                      color = Color(0xFF0F172A)
+                                  )
+                              }
+
+                              Spacer(Modifier.height(8.dp))
+                              Text(
+                                  item.title,
+                                  fontSize = 14.sp,
+                                  color = Color(0xFF1E293B),
+                                  maxLines = 2,
+                                  overflow = TextOverflow.Ellipsis
+                              )
+
+                              Spacer(Modifier.height(10.dp))
+                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                  FilledTonalButton(
+                                      onClick = { onViewStoreTab(item.storeId) },
+                                      contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                      modifier = Modifier.height(34.dp)
+                                  ) {
+                                      Text("View Tab", fontSize = 12.sp)
+                                  }
+                                  if (store != null) {
+                                      OutlinedButton(
+                                          onClick = { onOpenExternal(store, item.productUrl) },
+                                          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                          modifier = Modifier.height(34.dp)
+                                      ) {
+                                          Text("Open App", fontSize = 12.sp)
+                                          Spacer(Modifier.width(4.dp))
+                                          Icon(
+                                              Icons.AutoMirrored.Filled.OpenInNew,
+                                              contentDescription = null,
+                                              modifier = Modifier.size(14.dp)
+                                          )
+                                      }
+                                  }
+                              }
+                          }
+                      }
+                  }
+
+                  // Quick fallback strip for stores with 0 extracted items
+                  val missingStores = activeStores.filter { (searchStates[it.id]?.items?.isEmpty() != false) }
+                  if (missingStores.isNotEmpty()) {
+                      item {
+                          Spacer(Modifier.height(4.dp))
+                          Text(
+                              "Open directly or set location:",
+                              fontSize = 12.sp,
+                              color = Color(0xFF64748B)
+                          )
+                          Spacer(Modifier.height(6.dp))
+                          Row(
+                              modifier = Modifier.horizontalScroll(rememberScrollState()),
+                              horizontalArrangement = Arrangement.spacedBy(8.dp)
+                          ) {
+                              missingStores.forEach { st ->
+                                  AssistChip(
+                                      onClick = { onViewStoreTab(st.id) },
+                                      label = { Text(st.name, fontSize = 12.sp) }
+                                  )
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun StoreWebViewDock(
+              store: StoreConfig,
+              onBack: () -> Unit,
+              onReload: () -> Unit,
+              onRescan: () -> Unit,
+              onOpenApp: () -> Unit,
+              modifier: Modifier = Modifier
+          ) {
+              Surface(
+                  modifier = modifier,
+                  shape = RoundedCornerShape(28.dp),
+                  shadowElevation = 6.dp,
+                  color = Color.White
+              ) {
+                  Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                  ) {
+                      IconButton(onClick = onBack) {
+                          Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                      }
+                      IconButton(onClick = onReload) {
+                          Icon(Icons.Default.Refresh, contentDescription = "Reload")
+                      }
+                      TextButton(onClick = onRescan) {
+                          Text("Re-scan", fontSize = 13.sp)
+                      }
+                      Button(
+                          onClick = onOpenApp,
+                          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                          colors = ButtonDefaults.buttonColors(containerColor = Color(store.accentHex))
+                      ) {
+                          Text("Open ${store.name}", fontSize = 12.sp, maxLines = 1)
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun StoreSettingsDialog(
+              allStores: List<StoreConfig>,
+              disabledIds: Set<String>,
+              onToggle: (String, Boolean) -> Unit,
+              onAddCustom: (String, StoreCategory, String) -> Unit,
+              onDismiss: () -> Unit
+          ) {
+              var customName by remember { mutableStateOf("") }
+              var customUrl by remember { mutableStateOf("") }
+              var customCat by remember { mutableStateOf(StoreCategory.SHOPPING) }
+
+              AlertDialog(
+                  onDismissRequest = onDismiss,
+                  title = { Text("Manage Stores") },
+                  text = {
+                      LazyColumn(
+                          modifier = Modifier.heightIn(max = 420.dp),
+                          verticalArrangement = Arrangement.spacedBy(4.dp)
+                      ) {
+                          items(allStores.size) { idx ->
+                              val store = allStores[idx]
+                              val enabled = store.id !in disabledIds
+                              Row(
+                                  verticalAlignment = Alignment.CenterVertically,
+                                  horizontalArrangement = Arrangement.SpaceBetween,
+                                  modifier = Modifier.fillMaxWidth()
+                              ) {
+                                  Column(Modifier.weight(1f)) {
+                                      Text(store.name, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                                      Text(
+                                          store.categories.joinToString(", ") { it.label },
+                                          fontSize = 11.sp,
+                                          color = Color(0xFF64748B)
+                                      )
+                                  }
+                                  Switch(
+                                      checked = enabled,
+                                      onCheckedChange = { onToggle(store.id, it) }
+                                  )
+                              }
+                          }
+
+                          item {
+                              Spacer(Modifier.height(10.dp))
+                              Text("Add Custom Store", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                              Spacer(Modifier.height(6.dp))
+                              OutlinedTextField(
+                                  value = customName,
+                                  onValueChange = { customName = it },
+                                  label = { Text("Store Name") },
+                                  singleLine = true,
+                                  modifier = Modifier.fillMaxWidth()
+                              )
+                              Spacer(Modifier.height(6.dp))
+                              OutlinedTextField(
+                                  value = customUrl,
+                                  onValueChange = { customUrl = it },
+                                  label = { Text("Search URL (use {q})") },
+                                  placeholder = { Text("https://example.com/search?q={q}") },
+                                  singleLine = true,
+                                  modifier = Modifier.fillMaxWidth()
+                              )
+                              Spacer(Modifier.height(6.dp))
+                              Row(
+                                  modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                  horizontalArrangement = Arrangement.spacedBy(6.dp)
+                              ) {
+                                  StoreCategory.entries.forEach { c ->
+                                      FilterChip(
+                                          selected = c == customCat,
+                                          onClick = { customCat = c },
+                                          label = { Text(c.label, fontSize = 11.sp) }
+                                      )
+                                  }
+                              }
+                              Spacer(Modifier.height(6.dp))
+                              Button(
+                                  onClick = {
+                                      if (customName.isNotBlank() && customUrl.contains("{q}")) {
+                                          onAddCustom(customName.trim(), customCat, customUrl.trim())
+                                          customName = ""
+                                          customUrl = ""
+                                      }
+                                  },
+                                  modifier = Modifier.fillMaxWidth()
+                              ) {
+                                  Text("Add Store")
+                              }
+                          }
+                      }
+                  },
+                  confirmButton = {
+                      TextButton(onClick = onDismiss) { Text("Done") }
+                  }
+              )
+          }
+
+          private fun openExternalStore(context: Context, store: StoreConfig, url: String) {
+              try {
+                  val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                  if (store.packageName.isNotBlank()) {
+                      val targeted = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                          setPackage(store.packageName)
+                      }
+                      if (targeted.resolveActivity(context.packageManager) != null) {
+                          context.startActivity(targeted)
+                          return
+                      }
+                  }
+                  context.startActivity(intent)
+              } catch (_: Exception) {
+                  Toast.makeText(context, "Could not open ${store.name}", Toast.LENGTH_SHORT).show()
+              }
+          }
+          """)
+
+          print("PricePulse Android project generated successfully.")
+          PYEOF
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload PricePulse APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PricePulse-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
